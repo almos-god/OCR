@@ -1,0 +1,3 @@
+fastText source and language identification model:
+https://github.com/facebookresearch/fastText
+The language identification model is distributed under CC BY-SA 3.0.

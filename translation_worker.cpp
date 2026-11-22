@@ -1,0 +1,181 @@
+#include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QString>
+
+#include <ctranslate2/translator.h>
+#include <fasttext/fasttext.h>
+#include <sentencepiece_processor.h>
+
+#include <algorithm>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace {
+
+QString nllbSourceLanguage(const QString &label)
+{
+    static const std::unordered_map<std::string, std::string> languageCodes = {
+        {"en", "eng_Latn"}, {"zh", "zho_Hans"}, {"fr", "fra_Latn"},
+        {"de", "deu_Latn"}, {"es", "spa_Latn"}, {"it", "ita_Latn"},
+        {"ja", "jpn_Jpan"}, {"ko", "kor_Hang"}, {"ru", "rus_Cyrl"},
+        {"ar", "arb_Arab"}, {"hi", "hin_Deva"}, {"pt", "por_Latn"},
+        {"nl", "nld_Latn"}, {"sv", "swe_Latn"}, {"pl", "pol_Latn"},
+        {"tr", "tur_Latn"}, {"vi", "vie_Latn"}
+    };
+
+    const std::string fastTextLabel = label.toStdString();
+    const std::string prefix = "__label__";
+    if (fastTextLabel.compare(0, prefix.size(), prefix) != 0) {
+        return {};
+    }
+
+    const auto it = languageCodes.find(fastTextLabel.substr(prefix.size()));
+    return it == languageCodes.end()
+        ? QString()
+        : QString::fromStdString(it->second);
+}
+
+QJsonObject translate(const QJsonObject &request,
+                      ctranslate2::Translator &translator,
+                      sentencepiece::SentencePieceProcessor &sentencePiece,
+                      fasttext::FastText &languageDetector)
+{
+    QJsonObject response;
+    response.insert("id", request.value("id"));
+
+    const QString text = request.value("text").toString();
+    const QString targetLanguage = request.value("target").toString();
+    if (text.trimmed().isEmpty() || targetLanguage.isEmpty()) {
+        response.insert("ok", false);
+        response.insert("error", "翻译文本或目标语言为空");
+        return response;
+    }
+
+    std::istringstream languageInput(text.simplified().toStdString());
+    std::vector<std::pair<fasttext::real, std::string>> predictions;
+    if (!languageDetector.predictLine(languageInput, predictions, 1, 0.0f)
+        || predictions.empty()) {
+        response.insert("ok", false);
+        response.insert("error", "无法识别原文语言");
+        return response;
+    }
+
+    const QString sourceLanguage = nllbSourceLanguage(
+        QString::fromStdString(predictions.front().second));
+    if (sourceLanguage.isEmpty()) {
+        response.insert("ok", false);
+        response.insert("error", "暂不支持识别出的原文语言");
+        return response;
+    }
+
+    std::vector<std::string> pieces;
+    if (!sentencePiece.Encode(text.toStdString(), &pieces).ok()) {
+        response.insert("ok", false);
+        response.insert("error", "原文分词失败");
+        return response;
+    }
+
+    std::vector<std::string> sourceTokens;
+    sourceTokens.reserve(pieces.size() + 1);
+    sourceTokens.insert(sourceTokens.end(), pieces.begin(), pieces.end());
+    sourceTokens.emplace_back("</s>");
+    sourceTokens.push_back(sourceLanguage.toStdString());
+
+    const std::vector<std::vector<std::string>> sourceBatch{sourceTokens};
+    const std::vector<std::vector<std::string>> targetPrefix{{
+        targetLanguage.toStdString()
+    }};
+    const auto results = translator.translate_batch(sourceBatch, targetPrefix);
+    if (results.empty() || results.front().hypotheses.empty()) {
+        response.insert("ok", false);
+        response.insert("error", "翻译模型未返回结果");
+        return response;
+    }
+
+    std::vector<std::string> translatedPieces = results.front().hypotheses.front();
+    if (!translatedPieces.empty() && translatedPieces.front() == targetLanguage.toStdString()) {
+        translatedPieces.erase(translatedPieces.begin());
+    }
+    translatedPieces.erase(
+        std::remove_if(translatedPieces.begin(), translatedPieces.end(),
+                       [](const std::string &piece) {
+            return piece == "</s>" || piece.rfind("__", 0) == 0;
+        }),
+        translatedPieces.end());
+
+    std::string translatedText;
+    if (!sentencePiece.Decode(translatedPieces, &translatedText).ok()) {
+        response.insert("ok", false);
+        response.insert("error", "译文解码失败");
+        return response;
+    }
+
+    response.insert("ok", true);
+    response.insert("translation", QString::fromStdString(translatedText));
+    return response;
+}
+
+void writeResponse(const QJsonObject &response)
+{
+    const QByteArray json = QJsonDocument(response).toJson(QJsonDocument::Compact);
+    std::cout.write(json.constData(), json.size());
+    std::cout.put('\n');
+    std::cout.flush();
+}
+
+}
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    if (argc != 4) {
+        writeResponse({{"ready", false}, {"error", "翻译组件启动参数无效"}});
+        return 2;
+    }
+
+    try {
+        ctranslate2::Translator translator(
+            argv[1], ctranslate2::Device::CPU, ctranslate2::ComputeType::INT8, {0});
+        sentencepiece::SentencePieceProcessor sentencePiece;
+        if (!sentencePiece.Load(argv[2]).ok()) {
+            throw std::runtime_error("无法加载 SentencePiece 模型");
+        }
+
+        fasttext::FastText languageDetector;
+        languageDetector.loadModel(argv[3]);
+        writeResponse({{"ready", true}});
+
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            QJsonParseError parseError;
+            const QJsonDocument request = QJsonDocument::fromJson(
+                QByteArray::fromStdString(line), &parseError);
+            if (parseError.error != QJsonParseError::NoError || !request.isObject()) {
+                writeResponse({{"ready", false}, {"error", "翻译请求格式无效"}});
+                continue;
+            }
+
+            try {
+                writeResponse(translate(request.object(), translator, sentencePiece,
+                                        languageDetector));
+            } catch (const std::exception &error) {
+                writeResponse({
+                    {"id", request.object().value("id")},
+                    {"ok", false},
+                    {"error", QString::fromUtf8(error.what())}
+                });
+            }
+        }
+    } catch (const std::exception &error) {
+        writeResponse({{"ready", false}, {"error", QString::fromUtf8(error.what())}});
+        return 1;
+    }
+
+    return 0;
+}

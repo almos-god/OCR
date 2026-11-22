@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QStyledItemDelegate>
 #include <QListWidgetItem>
+#include <QLabel>
 
 
 class LanguageSelectionDialog : public QDialog
@@ -46,6 +47,7 @@ private:
     void paintEvent(QPaintEvent *event) override;
     // 语言代码到显示名称的映射
     QMap<QString, QString> m_languageMap;
+    QLabel *m_languageInfoLabel;
     // 当前选中的语言代码列表
     QStringList m_selectedLanguageCodes;
     // 语言列表视图

@@ -6,9 +6,6 @@ CONFIG += c++17
 
 DEFINES += QT_DEPRECATED_WARNINGS
 
-# 链接std::filesystem所需的库
-LIBS += -lstdc++fs
-
 # 禁用特定的编译器警告
 QMAKE_CXXFLAGS += -Wno-int-in-bool-context
 
@@ -34,53 +31,54 @@ HEADERS += \
     screenshottool.h \
     size_dialog.h \
     enum_mappings.h \
-    language_selection_dialog.h
+    language_selection_dialog.h \
+    tessdata_utils.h
 
-# Tesseract include path - 指向包含 tesseract 目录的父目录
-INCLUDEPATH += ./bin/include
-
-# Tesseract libraries
-LIBS += -L$$PWD/bin -ltesseract55
-
-# 添加Windows DWM API库引用
-win32:LIBS += -lDwmapi
-
-# 或者使用绝对路径更可靠
-INCLUDEPATH += $$PWD/bin/include
-LIBS += -L$$PWD/bin -ltesseract55
-
-# 添加OpenCV配置
-# OpenCV头文件路径 - 包含所有模块的头文件路径
-INCLUDEPATH += D:/opencv/sources/include
-INCLUDEPATH += D:/opencv/sources/modules/core/include
-INCLUDEPATH += D:/opencv/sources/modules/imgproc/include
-INCLUDEPATH += D:/opencv/sources/modules/highgui/include
-INCLUDEPATH += D:/opencv/sources/modules/imgcodecs/include
-INCLUDEPATH += D:/opencv/sources/modules/videoio/include
-INCLUDEPATH += D:/opencv/build_mingw
-
-# OpenCV库文件路径
-LIBS += -L D:/opencv/build_mingw/lib
-
-# OpenCV库文件
-LIBS += -lopencv_core460 -lopencv_imgproc460 -lopencv_highgui460
-
-# Windows平台下，将OpenCV的dll文件复制到输出目录
-win32:CONFIG(release, debug|release): {
-    QMAKE_POST_LINK += $$quote(cmd /c copy /Y "D:\opencv\build_mingw\bin\libopencv_core460.dll" "$$OUT_PWD\\")
-    QMAKE_POST_LINK += $$quote( && copy /Y "D:\opencv\build_mingw\bin\libopencv_imgproc460.dll" "$$OUT_PWD\\")
-    QMAKE_POST_LINK += $$quote( && copy /Y "D:\opencv\build_mingw\bin\libopencv_highgui460.dll" "$$OUT_PWD\\")
-} else:win32:CONFIG(debug, debug|release): {
-    QMAKE_POST_LINK += $$quote(cmd /c copy /Y "D:\opencv\build_mingw\bin\libopencv_core460.dll" "$$OUT_PWD\\")
-    QMAKE_POST_LINK += $$quote( && copy /Y "D:\opencv\build_mingw\bin\libopencv_imgproc460.dll" "$$OUT_PWD\\")
-    QMAKE_POST_LINK += $$quote( && copy /Y "D:\opencv\build_mingw\bin\libopencv_highgui460.dll" "$$OUT_PWD\\")
+win32 {
+    # Windows 发行包使用仓库中的 Tesseract DLL。
+    INCLUDEPATH += $$PWD/bin/include
+    LIBS += -L$$PWD/bin -ltesseract55 -lDwmapi
 }
+
+freebsd {
+    CONFIG += link_pkgconfig
+    PKGCONFIG += tesseract
+
+    FREEBSD_DEPS_ROOT = $$PWD/bin/freebsd/15/amd64/root
+    !exists($$FREEBSD_DEPS_ROOT/usr/local/lib): error("Run scripts/build-freebsd.sh to prepare FreeBSD runtime dependencies.")
+
+    QMAKE_LFLAGS += -Wl,-rpath,'\$$ORIGIN/lib'
+    QMAKE_POST_LINK += $$quote(sh "$$PWD/scripts/bundle-freebsd-runtime.sh" "$$OUT_PWD" "$$FREEBSD_DEPS_ROOT")
+}
+
+unix:!win32:!freebsd {
+    # Linux/macOS 使用本机安装的 Tesseract。
+    CONFIG += link_pkgconfig
+    PKGCONFIG += tesseract
+
+    QMAKE_POST_LINK += $$quote(sh "$$PWD/scripts/copy-tessdata.sh" "$$OUT_PWD" && cp -f "$$PWD/scripts/run-drawing.sh" "$$OUT_PWD/run-drawing.sh" && chmod +x "$$OUT_PWD/run-drawing.sh")
+    linux {
+        QMAKE_POST_LINK += $$quote( && sh "$$PWD/scripts/copy-qt-svg-runtime.sh" "$$OUT_PWD" "$$[QT_INSTALL_LIBS]" "$$[QT_INSTALL_PLUGINS]")
+    }
+    !contains(CONFIG, skip_translation_assets) {
+        QMAKE_POST_LINK += $$quote( && sh "$$PWD/scripts/prepare-translation-assets.sh" "$$OUT_PWD")
+    }
+}
+
+win32 {
+    QMAKE_POST_LINK += $$quote(powershell -NoProfile -ExecutionPolicy Bypass -File "$$PWD\\scripts\\copy-tessdata.ps1" "$$OUT_PWD")
+    !contains(CONFIG, skip_translation_assets) {
+        QMAKE_POST_LINK += $$quote( && powershell -NoProfile -ExecutionPolicy Bypass -File "$$PWD\\scripts\\prepare-translation-assets.ps1" "$$OUT_PWD" "$$QMAKE_CC" "$$QMAKE_CXX")
+    }
+}
+
+DISTFILES += $$files($$PWD/bin/tessdata/*.traineddata) \
+             $$PWD/bin/tessdata/LICENSE-2.0.txt
 
 FORMS += \
     mainwindow.ui \
     size_dialog.ui
 
-RESOURCES += \
-    icon/icon.qrc
+RESOURCES += $$PWD/icon/icon.qrc
 
 DEPENDPATH += $$PWD/bin

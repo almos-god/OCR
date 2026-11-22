@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QTime>
 #include <cmath>
+#include "tessdata_utils.h"
 
 #include <QApplication>
 
@@ -99,6 +100,7 @@ public:
 
 LanguageSelectionDialog::LanguageSelectionDialog(QWidget *parent)
     : QDialog(parent)
+    , m_languageInfoLabel(new QLabel)
     , m_selectedLanguageCodes(QStringList() << "eng") // 默认选择英文
     , m_languageListWidget(new QListWidget)
 {
@@ -309,6 +311,10 @@ void LanguageSelectionDialog::initUI()
     mainLayout->setSpacing(15);
     
     // 设置列表视图
+    m_languageInfoLabel->setWordWrap(true);
+    m_languageInfoLabel->setStyleSheet("QLabel { color: black; background: transparent; }");
+    mainLayout->addWidget(m_languageInfoLabel);
+
     m_languageListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
     m_languageListWidget->setAlternatingRowColors(false); // 去掉交替行颜色
     m_languageListWidget->setItemDelegate(new CheckableListDelegate(this));
@@ -434,44 +440,16 @@ void LanguageSelectionDialog::loadAvailableLanguages()
     m_languageMap.insert("ara", "العربية");
     m_languageMap.insert("hin", "हिन्दी");
     m_languageMap.insert("por", "Português");
-    m_languageMap.insert("nl", "Nederlands");
-    m_languageMap.insert("sv", "Svenska");
-    m_languageMap.insert("pl", "Polski");
-    m_languageMap.insert("tr", "Türkçe");
-    m_languageMap.insert("vi", "Tiếng Việt");
-    
-    // 检查tessdata目录中的语言文件
-    QDir tessdataDir("tessdata");
-    if (!tessdataDir.exists()) {
-        // 尝试应用程序目录下的tessdata
-        tessdataDir.setPath(QCoreApplication::applicationDirPath() + "/tessdata");
-        if (!tessdataDir.exists()) {
-            qDebug() << "tessdata目录不存在";
-            // 添加默认语言
-            for (auto it = m_languageMap.constBegin(); it != m_languageMap.constEnd(); ++it) {
-                QListWidgetItem *item = new QListWidgetItem(it.value(), m_languageListWidget);
-                item->setData(Qt::UserRole, it.key());
-                item->setData(Qt::UserRole + 1, m_selectedLanguageCodes.contains(it.key()));
-                item->setFlags(item->flags() | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-            }
-            return;
-        }
-    }
-    
-    // 获取所有.traineddata文件
-    QStringList filters;
-    filters << "*.traineddata";
-    tessdataDir.setNameFilters(filters);
-    
-    QFileInfoList fileList = tessdataDir.entryInfoList();
+    m_languageMap.insert("nld", "Nederlands");
+    m_languageMap.insert("swe", "Svenska");
+    m_languageMap.insert("pol", "Polski");
+    m_languageMap.insert("tur", "Türkçe");
+    m_languageMap.insert("vie", "Tiếng Việt");
     
     // 创建语言映射，优先使用m_languageMap中的显示名称
     QMap<QString, QString> availableLanguages;
-    
-    for (const QFileInfo &fileInfo : fileList) {
-        QString baseName = fileInfo.baseName();
-        QString languageCode = baseName;
-        
+
+    for (const QString &languageCode : TessdataUtils::availableLanguageCodes()) {
         // 跳过osd.traineddata（方向和脚本检测）
         if (languageCode == "osd") {
             continue;
@@ -488,10 +466,9 @@ void LanguageSelectionDialog::loadAvailableLanguages()
         availableLanguages.insert(languageCode, displayName);
     }
     
-    // 如果没有找到任何语言文件，使用默认映射
-    if (availableLanguages.isEmpty()) {
-        availableLanguages = m_languageMap;
-    }
+    m_languageInfoLabel->setText(
+        "仅显示有效的 Tesseract .traineddata 模型；Git LFS 指针文件不是模型，会自动忽略。"
+        "可将真实模型放入程序或项目的 tessdata 目录，或通过 TESSDATA_PREFIX 指定目录。");
     
     // 添加列表项
     for (auto it = availableLanguages.constBegin(); it != availableLanguages.constEnd(); ++it) {

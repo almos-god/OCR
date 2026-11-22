@@ -1,0 +1,18 @@
+# ---- Build & IDE cache (Qt / C++) ----
+build/
+.qtc_clangd/
+
+# Qt generated files
+ui_*.h
+moc_*.cpp
+moc_*.h
+qrc_*.cpp
+moc_predefs.h
+
+# Compiled objects
+*.o
+*.obj
+
+# qmake generated
+Makefile
+.qmake.stash

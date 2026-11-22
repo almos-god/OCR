@@ -21,16 +21,9 @@
 #include <QMessageBox>
 //#include <QProcess>
 #include <QTimer>
+#include "tessdata_utils.h"
 // Tesseract OCR相关头文件
 #include <tesseract/baseapi.h>
-
-// OpenCV相关头文件
-#include <opencv2/core.hpp>
-#include <opencv2/imgproc.hpp>
-#include <opencv2/highgui.hpp>
-
-// 使用OpenCV命名空间
-using namespace cv;
 
 // #include <leptonica/allheaders.h>  // 代码中未直接使用，暂时注释
 #include <QGraphicsBlurEffect>
@@ -39,6 +32,11 @@ using namespace cv;
 #include <QProcess>
 #include <QGraphicsProxyWidget>
 #include <QClipboard>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QDir>
+#include <QFileInfo>
+#include <QProcessEnvironment>
 #include <QMessageBox>
 #include <QtConcurrent/QtConcurrent>
 #include <QFuture>
@@ -51,6 +49,7 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
     , m_currentLanguageCodes(QStringList() << "eng") // 默认使用英文
+    , m_ocrWatcher(new QFutureWatcher<void>(this))
     , m_tessApi(nullptr)
 {
     // 从文件读取保存的语言设置
@@ -71,6 +70,9 @@ MainWindow::MainWindow(QWidget *parent)
         }
     }
     ui->setupUi(this);
+    connect(m_ocrWatcher, &QFutureWatcher<void>::finished, this, [this]() {
+        ui->ocr->setEnabled(true);
+    });
     
     // 设置verticalLayoutWidget_2的固定尺寸为宽度160，高度180
     ui->verticalLayoutWidget_2->setFixedSize(160, 180);
@@ -336,38 +338,46 @@ MainWindow::MainWindow(QWidget *parent)
     this->save=new QPushButton(this);
     this->copy=new QPushButton(this);
     this->text=new QTextEdit(this);
+    m_translationTargetCombo = new QComboBox(this);
+    m_translationWorker = new QProcess(this);
 
     this->close->setText("关闭");
     this->save->setText("保存");
     this->copy->setText("复制");
+    m_translationTargetCombo->addItem("不翻译", QString());
+    m_translationTargetCombo->addItem("英语", "eng_Latn");
+    m_translationTargetCombo->addItem("中文(简体)", "zho_Hans");
+    m_translationTargetCombo->addItem("中文(繁体)", "zho_Hant");
+    m_translationTargetCombo->addItem("法语", "fra_Latn");
+    m_translationTargetCombo->addItem("德语", "deu_Latn");
+    m_translationTargetCombo->addItem("西班牙语", "spa_Latn");
+    m_translationTargetCombo->addItem("意大利语", "ita_Latn");
+    m_translationTargetCombo->addItem("日语", "jpn_Jpan");
+    m_translationTargetCombo->addItem("韩语", "kor_Hang");
+    m_translationTargetCombo->addItem("俄语", "rus_Cyrl");
+    m_translationTargetCombo->addItem("阿拉伯语", "arb_Arab");
+    m_translationTargetCombo->addItem("印地语", "hin_Deva");
+    m_translationTargetCombo->addItem("葡萄牙语", "por_Latn");
+    m_translationTargetCombo->addItem("荷兰语", "nld_Latn");
+    m_translationTargetCombo->addItem("瑞典语", "swe_Latn");
+    m_translationTargetCombo->addItem("波兰语", "pol_Latn");
+    m_translationTargetCombo->addItem("土耳其语", "tur_Latn");
+    m_translationTargetCombo->addItem("越南语", "vie_Latn");
+    m_translationTargetCombo->setToolTip("选择目标语言；将自动识别 OCR 原文语言");
+    m_translationTargetCombo->setCurrentIndex(0);
     viewWidth = this->width(); // 获取窗口的宽度
     viewHeight = this->height()-260; // 获取窗口的高度
 
     graphicsView->setGeometry(0, 220, viewWidth, viewHeight);
     // 设置 text 控件的位置和大小
     this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight-25);
-    // 设置 close 按钮的位置和大小
-    this->close->setGeometry(viewWidth+200*2+180, viewHeight-25, 180, 25);
-
-    // 设置 save 按钮的位置和大小
-    this->save->setGeometry(viewWidth+200+180,viewHeight-25, 180,25);
-
-    // 设置 copy 按钮的位置和大小
-    this->copy->setGeometry(viewWidth+180, viewHeight-25,180,25);
+    updateOcrControlsGeometry();
     // 使用 Lambda 表达式连接按钮的点击事件
     connect(this->close, &QPushButton::clicked, [this]() {
         ui->ocr->setDown(false); // 将 close 按钮设为弹起状态
         viewWidth=(this->width());
-        // 设置 text 控件的位置和大小
         this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight-25);
-        // 设置 close 按钮的位置和大小
-        this->close->setGeometry(viewWidth+200*2+180, viewHeight-25, 180, 25);
-
-        // 设置 save 按钮的位置和大小
-        this->save->setGeometry(viewWidth+200+180,viewHeight-25 , 180,25);
-
-        // 设置 copy 按钮的位置和大小
-        this->copy->setGeometry(viewWidth+180, viewHeight-25,180,25);
+        updateOcrControlsGeometry();
         graphicsView->setGeometry(0, 220, viewWidth, viewHeight);
         qDebug() << "Close button is unchecked.";
         this->get_refresh();
@@ -395,6 +405,50 @@ MainWindow::MainWindow(QWidget *parent)
         clipboard->setText(this->text->toPlainText()); // 将 text 的内容复制到剪切板
         qDebug() << "Text copied to clipboard.";
     });
+    connect(m_translationTargetCombo, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [this](int index) {
+        ++m_translationRequestId;
+        if (index == 0) {
+            if (!m_originalOcrText.isEmpty()) {
+                text->setPlainText(m_originalOcrText);
+            }
+            return;
+        }
+        translateOcrText();
+    });
+    connect(m_translationWorker, &QProcess::readyReadStandardOutput,
+            this, &MainWindow::handleTranslationWorkerOutput);
+    connect(m_translationWorker, &QProcess::readyReadStandardError, this, [this]() {
+        const QByteArray diagnostics = m_translationWorker->readAllStandardError().trimmed();
+        if (!diagnostics.isEmpty()) {
+            qWarning().noquote() << "Translation worker:" << diagnostics;
+        }
+    });
+    connect(m_translationWorker, &QProcess::errorOccurred, this,
+            [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            m_translationWorkerReady = false;
+            text->setPlainText(m_originalOcrText);
+            showFloatingMessage("翻译组件未能启动，请重新构建并打包翻译依赖", 4000);
+        }
+    });
+    connect(m_translationWorker, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this](int, QProcess::ExitStatus) {
+        m_translationWorkerReady = false;
+        if (m_translationTargetCombo->currentIndex() > 0) {
+            showFloatingMessage("翻译组件已退出，请检查翻译模型和运行库", 4000);
+        }
+    });
+    const QStringList preloadLanguages = m_currentLanguageCodes;
+    ui->ocr->setEnabled(false);
+    m_ocrWatcher->setFuture(QtConcurrent::run([this, preloadLanguages]() {
+        QString errorMessage;
+        if (!initializeTesseract(preloadLanguages, errorMessage)) {
+            QMetaObject::invokeMethod(this, [this, errorMessage]() {
+                showFloatingMessage(errorMessage, 3000);
+            });
+        }
+    }));
 
 
 
@@ -402,11 +456,176 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
-    delete ui;
+    if (m_ocrWatcher->isRunning()) {
+        m_ocrWatcher->waitForFinished();
+    }
+    if (m_translationWorker->state() != QProcess::NotRunning) {
+        m_translationWorker->terminate();
+        if (!m_translationWorker->waitForFinished(2000)) {
+            m_translationWorker->kill();
+            m_translationWorker->waitForFinished();
+        }
+    }
     // 释放Tesseract API实例
     if (m_tessApi) {
         m_tessApi->End();
         delete m_tessApi;
+    }
+    delete ui;
+}
+
+void MainWindow::updateOcrControlsGeometry()
+{
+    const int panelWidth = width() - viewWidth;
+    const int buttonWidth = qMax(80, qMin(120, (panelWidth - 180) / 3));
+    const int comboWidth = qMax(120, panelWidth - 3 * buttonWidth);
+    const int bottom = ui->ocr->isDown() ? 220 + viewHeight - 25 : viewHeight - 25;
+
+    if (!ui->ocr->isDown()) {
+        const int offscreenX = width() + 10;
+        m_translationTargetCombo->setGeometry(offscreenX, bottom, comboWidth, 25);
+        this->close->setGeometry(offscreenX, bottom, buttonWidth, 25);
+        this->save->setGeometry(offscreenX, bottom, buttonWidth, 25);
+        this->copy->setGeometry(offscreenX, bottom, buttonWidth, 25);
+        return;
+    }
+
+    const int right = width();
+    this->copy->setGeometry(right - buttonWidth, bottom, buttonWidth, 25);
+    this->save->setGeometry(right - 2 * buttonWidth, bottom, buttonWidth, 25);
+    this->close->setGeometry(right - 3 * buttonWidth, bottom, buttonWidth, 25);
+    m_translationTargetCombo->setGeometry(right - 3 * buttonWidth - comboWidth,
+                                           bottom, comboWidth, 25);
+}
+
+void MainWindow::startTranslationWorker()
+{
+    if (m_translationWorker->state() != QProcess::NotRunning) {
+        return;
+    }
+
+    const QString translationDir = QDir(QCoreApplication::applicationDirPath())
+                                       .filePath("translation");
+#ifdef Q_OS_WIN
+    const QString workerPath = QDir(translationDir).filePath("translation_worker.exe");
+#else
+    const QString workerPath = QDir(translationDir).filePath("translation_worker");
+#endif
+    const QString modelDir = QDir(translationDir).filePath("nllb-200-distilled-600M-ct2-int8");
+    const QString modelPath = QDir(modelDir).filePath("model.bin");
+    const QString sentencePiecePath = QDir(modelDir).filePath("sentencepiece.bpe.model");
+    const QString languageIdPath = QDir(translationDir).filePath("lid.176.ftz");
+
+    if (!QFileInfo(workerPath).isFile()
+        || !QFileInfo(modelPath).isFile()
+        || !QFileInfo(sentencePiecePath).isFile()
+        || !QFileInfo(languageIdPath).isFile()) {
+        showFloatingMessage("翻译模型或原生运行库缺失，请重新构建并打包翻译依赖", 4000);
+        return;
+    }
+
+    QStringList libraryPaths;
+    libraryPaths << QDir(translationDir).filePath("lib");
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+#ifdef Q_OS_WIN
+    const QString pathKey = "PATH";
+#elif defined(Q_OS_MACOS)
+    const QString pathKey = "DYLD_LIBRARY_PATH";
+#else
+    const QString pathKey = "LD_LIBRARY_PATH";
+#endif
+    const QString oldLibraryPath = environment.value(pathKey);
+    if (!oldLibraryPath.isEmpty()) {
+        libraryPaths << oldLibraryPath;
+    }
+    environment.insert(pathKey, libraryPaths.join(QDir::listSeparator()));
+    m_translationWorker->setProcessEnvironment(environment);
+    m_translationWorker->setProgram(workerPath);
+    m_translationWorker->setArguments({modelDir, sentencePiecePath, languageIdPath});
+    m_translationWorker->start();
+}
+
+void MainWindow::translateOcrText()
+{
+    if (m_originalOcrText.trimmed().isEmpty()) {
+        return;
+    }
+
+    startTranslationWorker();
+    if (m_translationWorker->state() == QProcess::NotRunning) {
+        return;
+    }
+
+    text->setPlainText("正在翻译...");
+    showFloatingMessage("正在加载离线翻译模型并翻译...", 2500);
+    if (m_translationWorkerReady) {
+        sendTranslationRequest();
+    }
+}
+
+void MainWindow::sendTranslationRequest()
+{
+    if (!m_translationWorkerReady
+        || m_translationTargetCombo->currentIndex() <= 0
+        || m_originalOcrText.trimmed().isEmpty()) {
+        return;
+    }
+
+    QJsonObject request;
+    request.insert("id", static_cast<qint64>(m_translationRequestId));
+    request.insert("text", m_originalOcrText);
+    request.insert("target", m_translationTargetCombo->currentData().toString());
+    m_translationWorker->write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+}
+
+void MainWindow::handleTranslationWorkerOutput()
+{
+    m_translationOutputBuffer.append(m_translationWorker->readAllStandardOutput());
+    int newline = -1;
+    while ((newline = m_translationOutputBuffer.indexOf('\n')) >= 0) {
+        const QByteArray line = m_translationOutputBuffer.left(newline).trimmed();
+        m_translationOutputBuffer.remove(0, newline + 1);
+        if (line.isEmpty()) {
+            continue;
+        }
+
+        QJsonParseError parseError;
+        const QJsonDocument document = QJsonDocument::fromJson(line, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+            qWarning() << "Invalid translation worker response:" << parseError.errorString();
+            continue;
+        }
+
+        const QJsonObject response = document.object();
+        if (response.value("ready").toBool()) {
+            m_translationWorkerReady = true;
+            sendTranslationRequest();
+            continue;
+        }
+
+        if (response.contains("ready") && !response.value("ready").toBool()) {
+            text->setPlainText(m_originalOcrText);
+            showFloatingMessage(response.value("error").toString("翻译模型初始化失败"), 5000);
+            continue;
+        }
+
+        if (response.value("id").toVariant().toULongLong() != m_translationRequestId) {
+            continue;
+        }
+        if (!response.value("ok").toBool()) {
+            text->setPlainText(m_originalOcrText);
+            showFloatingMessage(response.value("error").toString("翻译失败"), 4000);
+            continue;
+        }
+
+        const QString translatedText = response.value("translation").toString();
+        if (translatedText.trimmed().isEmpty()) {
+            text->setPlainText(m_originalOcrText);
+            showFloatingMessage("翻译结果为空", 3000);
+            continue;
+        }
+        text->setPlainText(translatedText);
+        showFloatingMessage("翻译完成", 1200);
     }
 }
 // 重写右键菜单事件
@@ -443,31 +662,14 @@ void MainWindow::resizeEvent(QResizeEvent *event)
     if(ui->ocr->isDown())
     {
         viewWidth=(this->width())/2;
-        // 设置 text 控件的位置和大小
         this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight-25);
-        // 设置 close 按钮的位置和大小
-        this->close->setGeometry(viewWidth*2-200*2-180, 220+viewHeight-25, 180, 25);
-
-        // 设置 save 按钮的位置和大小
-        this->save->setGeometry(viewWidth*2-200-180,220+viewHeight-25 , 180,25);
-
-        // 设置 copy 按钮的位置和大小
-        this->copy->setGeometry(viewWidth*2-180, 220+viewHeight-25,180,25);
     }
     else
     {
         viewWidth=(this->width());
-        // 设置 text 控件的位置和大小
         this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight-25);
-        // 设置 close 按钮的位置和大小
-        this->close->setGeometry(viewWidth+200*2+180, viewHeight-25, 180, 25);
-
-        // 设置 save 按钮的位置和大小
-        this->save->setGeometry(viewWidth+200+180,viewHeight-25 , 180,25);
-
-        // 设置 copy 按钮的位置和大小
-        this->copy->setGeometry(viewWidth+180, viewHeight-25,180,25);
     }
+    updateOcrControlsGeometry();
     graphicsView->setGeometry(0, 220, viewWidth, viewHeight);
     
     // 调整set按钮的位置，使其位于groupBox_3的右边，不被遮盖
@@ -943,19 +1145,53 @@ void MainWindow::showFloatingMessage(const QString &message, int timeout) {
 
     // 可选：添加淡出动画效果（如果timeout足够长）
     if (timeout > 500) {
-        QPropertyAnimation *animation = new QPropertyAnimation(floatingMessage, "windowOpacity");
-        animation->setDuration(2500);  // 动画时长500ms
+        QPropertyAnimation *animation = new QPropertyAnimation(floatingMessage, "windowOpacity", floatingMessage);
+        animation->setDuration(500);
         animation->setStartValue(1.0); // 起始完全不透明
         animation->setEndValue(0.0);   // 结束完全透明
-        animation->start(QAbstractAnimation::DeleteWhenStopped);  // 动画结束后自动删除
 
         // 在定时器结束前500ms启动淡出动画
-        QTimer::singleShot(timeout - 500, [animation]() {
-            if (animation) {
-                animation->start();
-            }
+        QTimer::singleShot(timeout - 500, animation, [animation]() {
+            animation->start(QAbstractAnimation::DeleteWhenStopped);
         });
     }
+}
+
+bool MainWindow::initializeTesseract(const QStringList &languageCodes, QString &errorMessage)
+{
+    const QString tessdataPath = TessdataUtils::findPath(languageCodes);
+    if (tessdataPath.isEmpty()) {
+        errorMessage = "OCR 语言数据缺失，请安装所选语言的 traineddata 文件";
+        return false;
+    }
+
+    const QString languages = languageCodes.join("+");
+    const bool needsInitialization = !m_tessApi
+        || m_tessdataPath != tessdataPath
+        || m_tessLanguages != languages;
+    if (!m_tessApi) {
+        m_tessApi = new tesseract::TessBaseAPI();
+    } else if (needsInitialization) {
+        m_tessApi->End();
+    }
+
+    if (needsInitialization) {
+        if (m_tessApi->Init(tessdataPath.toUtf8().constData(),
+                            languages.toUtf8().constData(),
+                            tesseract::OcrEngineMode::OEM_LSTM_ONLY)) {
+            m_tessApi->End();
+            delete m_tessApi;
+            m_tessApi = nullptr;
+            m_tessdataPath.clear();
+            m_tessLanguages.clear();
+            errorMessage = "OCR 初始化失败，请检查库文件";
+            return false;
+        }
+        m_tessdataPath = tessdataPath;
+        m_tessLanguages = languages;
+    }
+
+    return true;
 }
 
 // 这里调用ocr的库函数来实现。
@@ -980,85 +1216,83 @@ void MainWindow::on_language_selection_triggered()
 }
 
 void MainWindow::on_ocr_clicked() {
+    if (m_ocrWatcher->isRunning()) {
+        showFloatingMessage("正在识别，请稍候...", 1000);
+        return;
+    }
+
     // 1. UI 布局调整逻辑
     if (!ui->ocr->isDown()) {
         ui->ocr->setDown(true);
         viewWidth = this->width() / 2;
         graphicsView->setGeometry(0, 220, viewWidth, viewHeight);
         this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight - 25);
-        this->close->setGeometry(viewWidth * 2 - 200 * 2 - 180, 220 + viewHeight - 25, 180, 25);
-        this->save->setGeometry(viewWidth * 2 - 200 - 180, 220 + viewHeight - 25, 180, 25);
-        this->copy->setGeometry(viewWidth * 2 - 180, 220 + viewHeight - 25, 180, 25);
+        updateOcrControlsGeometry();
         this->get_refresh();
         customImage->update();
     }
 
     this->text->clear();
+    m_originalOcrText.clear();
+    ++m_translationRequestId;
     showFloatingMessage("正在识别中，请稍候...", 1000);
 
-    // 2. 获取当前图像 (注意：确保 getImage() 返回的是一个独立的 QImage 副本)
-    QImage inputImage = customImage->getImage().copy();
+    // QImage uses implicit sharing; this snapshot detaches if the source is later edited.
+    QImage inputImage = customImage->getImage();
     if (inputImage.isNull()) {
         showFloatingMessage("识别失败：图像为空", 2000);
         return;
     }
 
-    // 3. 异步执行
-    QtConcurrent::run([this, image = std::move(inputImage)]() {
-        try {
-            // --- Tesseract 初始化 ---
-            if (!m_tessApi) {
-                m_tessApi = new tesseract::TessBaseAPI();
-            } else {
-                m_tessApi->End();
-            }
+    const QStringList languageCodes = m_currentLanguageCodes;
+    ui->ocr->setEnabled(false);
 
-            QString tessdataPath = QCoreApplication::applicationDirPath() + "/tessdata";
-            QString languages = m_currentLanguageCodes.join("+");
-            
-            // 初始化 API
-            if (m_tessApi->Init(tessdataPath.toUtf8().constData(), languages.toUtf8().constData(),tesseract::OcrEngineMode::OEM_LSTM_ONLY)) {
-                QMetaObject::invokeMethod(this, [this]() {
-                    showFloatingMessage("OCR 初始化失败，请检查库文件", 3000);
+    // 3. 异步执行
+    m_ocrWatcher->setFuture(QtConcurrent::run([this, image = std::move(inputImage), languageCodes]() {
+        try {
+            QString errorMessage;
+            if (!initializeTesseract(languageCodes, errorMessage)) {
+                QMetaObject::invokeMethod(this, [this, errorMessage]() {
+                    showFloatingMessage(errorMessage, 3000);
                 });
                 return;
             }
 
-            m_tessApi->SetPageSegMode(tesseract::PageSegMode::PSM_AUTO_OSD);
+            m_tessApi->SetPageSegMode(tesseract::PageSegMode::PSM_AUTO);
 
-            // Convert QImage to a format Tesseract likes directly if possible, or use OpenCV carefully
             QImage grayImage = image.convertToFormat(QImage::Format_Grayscale8);
-
-
-            // Option A: Use QImage directly if Tesseract API supports it well (less common)
-            // m_tessApi->SetImage(grayImage.bits(), grayImage.width(), grayImage.height(), 1, grayImage.bytesPerLine());
-
-            // Option B: Use OpenCV conversion (as you intended)
-            cv::Mat mat(grayImage.height(), grayImage.width(), CV_8UC1, (uchar*)grayImage.bits(), grayImage.bytesPerLine());
-            // Optional: apply minimal OpenCV processing to 'mat' here if needed
-            // cv::GaussianBlur(mat, mat, cv::Size(3, 3), 0);
-            // cv::threshold(mat, mat, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU); // Example
-
-            // Set image to Tesseract from cv::Mat
-            m_tessApi->SetImage(mat.data, mat.cols, mat.rows, 1, mat.step);
+            m_tessApi->SetImage(grayImage.constBits(),
+                                grayImage.width(),
+                                grayImage.height(),
+                                1,
+                                grayImage.bytesPerLine());
 
             // 执行 OCR 识别
             char* outText = m_tessApi->GetUTF8Text();
-            QString recognizedText = QString::fromUtf8(outText);
+            const QString recognizedText = outText ? QString::fromUtf8(outText) : QString();
             delete[] outText;
 
             // --- 更新 UI ---
             QMetaObject::invokeMethod(this, [this, recognizedText]() {
                 if (!recognizedText.trimmed().isEmpty()) {
-                    this->text->setPlainText(recognizedText);
-                    showFloatingMessage("识别完成", 1000);
+                    m_originalOcrText = recognizedText;
+                    if (m_translationTargetCombo->currentIndex() > 0) {
+                        translateOcrText();
+                    } else {
+                        this->text->setPlainText(recognizedText);
+                        showFloatingMessage("识别完成", 1000);
+                    }
                 } else {
+                    m_originalOcrText.clear();
                     showFloatingMessage("未识别到文字，请尝试提高图片清晰度", 2000);
                 }
             });
 
         } catch (const std::exception& e) {
             qDebug() << "OCR Exception:" << e.what();
+            QMetaObject::invokeMethod(this, [this]() {
+                showFloatingMessage("OCR 执行失败，请检查语言数据或图像", 3000);
+            });
         }
-    });
+    }));
 }

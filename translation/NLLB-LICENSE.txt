@@ -1,0 +1,5 @@
+The NLLB-200 distilled model is distributed under CC BY-NC 4.0.
+Model: facebook/nllb-200-distilled-600M
+Converted CTranslate2 model: JustFrederik/nllb-200-distilled-600M-ct2-int8
+License: https://creativecommons.org/licenses/by-nc/4.0/
+Attribution and non-commercial-use terms apply to the model weights.
