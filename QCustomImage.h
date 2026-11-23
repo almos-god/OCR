@@ -13,6 +13,7 @@
 #include <QQueue>
 #include <QWidget>
 #include <QVector>
+#include <QFutureWatcher>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <cstdlib>
@@ -148,6 +149,14 @@ private:
     all_my_graphics graphics1;
     // 涂改位置
     QPointF erase_location;
+    // AI 擦除的待修复区域掩码（与 originalImage 同尺寸，白色=待修复，透明=保留）
+    QImage eraseMask;
+    // 当前是否有已累积的涂改笔画
+    bool eraseMaskHasContent = false;
+    // AI 擦除是否正在后台执行
+    bool eraseRunning = false;
+    // 监听后台 inpaint 完成
+    QFutureWatcher<QImage> eraseWatcher;
     // 裁剪矩形
     QRect r;
     // 缓存文件
@@ -169,6 +178,10 @@ private:
     // 初始化函数
     void initializeGraphicsFunctionMap();
     void initializeFunctionFunctionMap();
+    // 后台 inpaint 完成后的回调（主线程）
+    void onEraseFinished();
+    // 设置所有关联视图的鼠标光标（用于显示处理中/恢复）
+    void setViewsCursor(Qt::CursorShape cursorShape);
 };
 
 #endif // QCUSTOMIMAGE_H

@@ -1,5 +1,9 @@
 #include "QCustomImage.h"
+#include "lama_inpainter.h"
 #include <QDebug>
+#include <QCoreApplication>
+#include <QtConcurrent/QtConcurrent>
+#include <QGraphicsScene>
 
 // 构造函数
 QCustomImage::QCustomImage(int width, int height)
@@ -40,6 +44,9 @@ QCustomImage::QCustomImage(int width, int height)
     // Initialize the graphics and function maps
     initializeGraphicsFunctionMap();
     initializeFunctionFunctionMap();
+
+    // 后台 inpaint 完成后回到主线程更新图像
+    connect(&eraseWatcher, &QFutureWatcher<QImage>::finished, this, &QCustomImage::onEraseFinished);
 }
 
     // Implementation of initializeGraphicsFunctionMap
@@ -151,6 +158,11 @@ QCustomImage::QCustomImage(int width, int height)
     void QCustomImage::changefunction(all_my_function function)
     {
         this->function1=function;
+        if (function != all_my_function::func_my_erase) {
+            // 切离 AI 擦除时丢弃尚未提交的涂改笔画
+            eraseMask = QImage();
+            eraseMaskHasContent = false;
+        }
         if(this->function1==all_my_function::func_size)
         {
             size();
@@ -1664,13 +1676,73 @@ QCustomImage::QCustomImage(int width, int height)
             // 计算真实结束坐标，即减去原始图像中心点坐标
             QPointF realEndPoint = endAdjustedDistance + originalCenter;
 
-            drawLine(realStartPoint, realEndPoint, QColor(255,255,255), borderWidth/image_factor);
+            // 涂改笔画累积到掩码，不直接破坏 originalImage，供松开后用 LaMa 修复。
+            if (eraseMask.isNull() || eraseMask.size() != originalImage.size()) {
+                eraseMask = QImage(originalImage.size(), QImage::Format_ARGB32);
+                eraseMask.fill(Qt::transparent);
+            }
+            QPainter maskPainter(&eraseMask);
+            maskPainter.setPen(QPen(QColor(255, 255, 255),
+                                    qMax<qreal>(1.0, borderWidth / image_factor),
+                                    Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            maskPainter.drawLine(realStartPoint, realEndPoint);
+            eraseMaskHasContent = true;
+            update();
         }
         else if(mouse==3)
         {
-            addimage();
+            // 松开：在后台线程执行 LaMa 修复，避免阻塞 UI
+            if (eraseMaskHasContent && !eraseMask.isNull() && !eraseRunning) {
+                const QImage imgSnapshot = originalImage;
+                const QImage maskSnapshot = eraseMask;
+                const QString modelPath = QCoreApplication::applicationDirPath() + QStringLiteral("/models/model.onnx");
+
+                eraseRunning = true;
+                setViewsCursor(Qt::WaitCursor);
+                QFuture<QImage> future = QtConcurrent::run([imgSnapshot, maskSnapshot, modelPath]() -> QImage {
+                    LamaInpainter &lama = LamaInpainter::instance();
+                    if (!lama.isReady()) {
+                        lama.loadModel(modelPath);
+                    }
+                    if (!lama.isReady()) {
+                        return QImage();
+                    }
+                    return lama.inpaint(imgSnapshot, maskSnapshot);
+                });
+                eraseWatcher.setFuture(future);
+            }
+            eraseMask = QImage();
+            eraseMaskHasContent = false;
         }
     }
+
+    // 后台 inpaint 完成后在主线程回调：应用结果并恢复光标
+    void QCustomImage::onEraseFinished()
+    {
+        eraseRunning = false;
+        setViewsCursor(Qt::ArrowCursor);
+        const QImage result = eraseWatcher.result();
+        if (!result.isNull()) {
+            originalImage = result;
+            addimage();
+            emit refresh_signals();
+        }
+        update();
+    }
+
+    // 设置所有关联视图的鼠标光标（处理中显示等待，完成后恢复）
+    void QCustomImage::setViewsCursor(Qt::CursorShape cursorShape)
+    {
+        QGraphicsScene *s = scene();
+        if (!s)
+            return;
+        const QList<QGraphicsView *> views = s->views();
+        for (QGraphicsView *v : views) {
+            if (v)
+                v->setCursor(cursorShape);
+        }
+    }
+
     void QCustomImage::fill(QGraphicsSceneMouseEvent *event, int mouse)
     {
         if (mouse == 1||mouse==2)
@@ -1947,6 +2019,12 @@ QCustomImage::QCustomImage(int width, int height)
         //offscreenPainter.scale(image_factor, image_factor); // 应用缩放
         offscreenPainter.drawImage(0, 0, this->image); // 按缩放后的比例绘制图像
         offscreenPainter.restore(); // 恢复到之前的状态
+
+        // 绘制 AI 擦除的实时涂改预览（白色笔迹覆盖待修复区域）
+        if (function1 == all_my_function::func_my_erase && eraseMaskHasContent && !eraseMask.isNull()) {
+            QImage maskScaled = eraseMask.scaled(image.size(), Qt::IgnoreAspectRatio, Qt::FastTransformation);
+            offscreenPainter.drawImage(0, 0, maskScaled);
+        }
 
         // 绘制橡皮擦圆圈
         if (erase_location.x() >= 0 && erase_location.rx() <= boundingBox.width() &&

@@ -1,4 +1,4 @@
-QT       += core gui network
+QT       += core gui network concurrent
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
@@ -23,7 +23,8 @@ SOURCES += \
     mainwindow.cpp \
     screenshottool.cpp \
     size_dialog.cpp \
-    language_selection_dialog.cpp
+    language_selection_dialog.cpp \
+    lama_inpainter.cpp
 
 HEADERS += \
     QCustomImage.h \
@@ -32,7 +33,11 @@ HEADERS += \
     size_dialog.h \
     enum_mappings.h \
     language_selection_dialog.h \
-    tessdata_utils.h
+    tessdata_utils.h \
+    lama_inpainter.h
+
+# LaMa 图像修复依赖的 ONNX Runtime（头文件已随工程放置，各平台均能定位）
+INCLUDEPATH += $$PWD/third_party/onnxruntime/include
 
 win32 {
     # Windows 发行包使用仓库中的 Tesseract DLL。
@@ -58,7 +63,12 @@ unix:!win32:!freebsd {
 
     QMAKE_POST_LINK += $$quote(sh "$$PWD/scripts/copy-tessdata.sh" "$$OUT_PWD" && cp -f "$$PWD/scripts/run-drawing.sh" "$$OUT_PWD/run-drawing.sh" && chmod +x "$$OUT_PWD/run-drawing.sh")
     linux {
+        # LaMa 图像修复：链接 ONNX Runtime，并把模型与动态库拷贝到输出目录
+        LIBS += -L$$PWD/third_party/onnxruntime/lib -lonnxruntime
+        QMAKE_LFLAGS += -Wl,-rpath,\\\$$ORIGIN/lib
+
         QMAKE_POST_LINK += $$quote( && sh "$$PWD/scripts/copy-qt-svg-runtime.sh" "$$OUT_PWD" "$$[QT_INSTALL_LIBS]" "$$[QT_INSTALL_PLUGINS]")
+        QMAKE_POST_LINK += $$quote( && sh "$$PWD/scripts/copy-lama-assets.sh" "$$OUT_PWD")
     }
     !contains(CONFIG, skip_translation_assets) {
         QMAKE_POST_LINK += $$quote( && sh "$$PWD/scripts/prepare-translation-assets.sh" "$$OUT_PWD")

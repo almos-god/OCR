@@ -1,14 +1,13 @@
 #include "screenshottool.h"
 #include <QGuiApplication>
 #include <QScreen>
-#include <QDebug>
 
 ScreenshotTool::ScreenshotTool(QWidget *parent) : QWidget(parent), isSelecting(false) {
     // 设置窗口为无边框并始终置顶
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
 
-    // 设置窗口透明度
-    setWindowOpacity(0.1);
+    // 由 paintEvent 完整绘制原始屏幕截图，Qt 不再额外填充背景，避免白色滤镜干扰
+    setAttribute(Qt::WA_OpaquePaintEvent);
 }
 
 void ScreenshotTool::mousePressEvent(QMouseEvent *event) {
@@ -16,6 +15,7 @@ void ScreenshotTool::mousePressEvent(QMouseEvent *event) {
         isSelecting = true;
         selectionRect.setTopLeft(event->pos());
         selectionRect.setBottomRight(event->pos());
+        update();
     }
 }
 
@@ -35,36 +35,44 @@ void ScreenshotTool::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void ScreenshotTool::paintEvent(QPaintEvent* event) {
-    QWidget::paintEvent(event);
+    Q_UNUSED(event);
+
+    QPainter painter(this);
+    // 原样绘制预先抓取的原始屏幕截图，保证所见即所得、无任何滤镜
+    painter.drawPixmap(rect(), backgroundPixmap, backgroundPixmap.rect());
 
     if (isSelecting) {
-        QPainter painter(this);
-        // 创建一个红色的画笔，宽度为3
+        // 选区边框仅用于界面提示，不会进入最终截图
         QPen pen(Qt::red, 3);
-        painter.setPen(pen); // 设置选区边框颜色
-        painter.drawRect(selectionRect); // 绘制选区矩形
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(selectionRect);
     }
 }
 
 void ScreenshotTool::startScreenshot() {
-    qDebug()<<"开始";
+    // 先抓取原始屏幕，再显示选择窗口，避免任何遮罩/弹窗影响截图内容
+    QScreen *screen = QGuiApplication::primaryScreen();
+    backgroundPixmap = screen->grabWindow(0);
+
+    isSelecting = false;
+    selectionRect = QRect();
+
     show();
     // 设置窗口为全屏
     showFullScreen();
 }
 
 void ScreenshotTool::takeScreenshot() {
-    // 获取屏幕图像
-    QScreen *screen = QGuiApplication::primaryScreen();
-    QPixmap fullPixmap = screen->grabWindow(0);
+    // 直接从预先抓取的原始截图裁剪，排除红色边框
+    QRect adjustedRect = selectionRect.normalized().adjusted(2, 2, -2, -2);
 
-    // 调整截图区域，排除红线
-    QRect adjustedRect = selectionRect.normalized().adjusted(
-        2, 2, -2, -2
-        );
+    // 无效或过小的选区不截图
+    if (adjustedRect.width() <= 0 || adjustedRect.height() <= 0) {
+        return;
+    }
 
-    // 裁剪选择区域
-    screenshotImage = fullPixmap.copy(adjustedRect).toImage();
+    screenshotImage = backgroundPixmap.copy(adjustedRect).toImage();
 
     // 发送截图完成信号
     emit screenshotTaken(screenshotImage);

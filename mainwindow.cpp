@@ -50,6 +50,7 @@ MainWindow::MainWindow(QWidget *parent)
     , ui(new Ui::MainWindow)
     , m_currentLanguageCodes(QStringList() << "eng") // 默认使用英文
     , m_ocrWatcher(new QFutureWatcher<void>(this))
+    , m_preOcrWatcher(new QFutureWatcher<void>(this))
     , m_tessApi(nullptr)
 {
     // 从文件读取保存的语言设置
@@ -326,6 +327,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(screenshotTool, &ScreenshotTool::screenshotTaken, this, [this]() {
         // 设置 customImage 的图像
         customImage->setimage(this->screenshotTool->getScreenshotImage());
+        startPreOcr();
 
         // 将当前窗口弹出并设置为最顶层
         this->raise();           // 将窗口提升到顶层
@@ -428,6 +430,7 @@ MainWindow::MainWindow(QWidget *parent)
             [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
             m_translationWorkerReady = false;
+            m_translationPending = false;
             text->setPlainText(m_originalOcrText);
             showFloatingMessage("翻译组件未能启动，请重新构建并打包翻译依赖", 4000);
         }
@@ -435,20 +438,27 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_translationWorker, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this, [this](int, QProcess::ExitStatus) {
         m_translationWorkerReady = false;
+        m_translationPending = false;
         if (m_translationTargetCombo->currentIndex() > 0) {
             showFloatingMessage("翻译组件已退出，请检查翻译模型和运行库", 4000);
         }
     });
     const QStringList preloadLanguages = m_currentLanguageCodes;
-    ui->ocr->setEnabled(false);
+    // 预热阶段不禁用 OCR 按钮，避免启动后一段时间内点击按钮无响应
     m_ocrWatcher->setFuture(QtConcurrent::run([this, preloadLanguages]() {
         QString errorMessage;
+        QMutexLocker locker(&m_tessMutex);
         if (!initializeTesseract(preloadLanguages, errorMessage)) {
             QMetaObject::invokeMethod(this, [this, errorMessage]() {
                 showFloatingMessage(errorMessage, 3000);
             });
         }
     }));
+
+    // 延迟预加载离线翻译模型，避免首次翻译时等待模型加载
+    QTimer::singleShot(500, this, [this]() {
+        startTranslationWorker();
+    });
 
 
 
@@ -458,6 +468,9 @@ MainWindow::~MainWindow()
 {
     if (m_ocrWatcher->isRunning()) {
         m_ocrWatcher->waitForFinished();
+    }
+    if (m_preOcrWatcher->isRunning()) {
+        m_preOcrWatcher->waitForFinished();
     }
     if (m_translationWorker->state() != QProcess::NotRunning) {
         m_translationWorker->terminate();
@@ -553,13 +566,17 @@ void MainWindow::translateOcrText()
 
     startTranslationWorker();
     if (m_translationWorker->state() == QProcess::NotRunning) {
+        text->setPlainText(m_originalOcrText);
         return;
     }
 
     text->setPlainText("正在翻译...");
-    showFloatingMessage("正在加载离线翻译模型并翻译...", 2500);
     if (m_translationWorkerReady) {
+        m_translationPending = false;
         sendTranslationRequest();
+    } else {
+        m_translationPending = true;
+        showFloatingMessage("正在加载离线翻译模型并翻译...", 2500);
     }
 }
 
@@ -599,7 +616,10 @@ void MainWindow::handleTranslationWorkerOutput()
         const QJsonObject response = document.object();
         if (response.value("ready").toBool()) {
             m_translationWorkerReady = true;
-            sendTranslationRequest();
+            if (m_translationPending) {
+                m_translationPending = false;
+                sendTranslationRequest();
+            }
             continue;
         }
 
@@ -866,6 +886,7 @@ void MainWindow::showEvent(QShowEvent * /*event*/)
     connect(customImage, &QCustomImage::change_color_signals, this, &MainWindow::get_color_signal);
 
     connect(customImage,&QCustomImage::refresh_signals,this,&MainWindow::get_refresh);
+    connect(customImage,&QCustomImage::refresh_signals,this,&MainWindow::onImageChanged);
 
     // 连接滑块的值改变事件
     connect(slider, &QSlider::valueChanged, [this](int value) {
@@ -1033,6 +1054,7 @@ void MainWindow::openImage()
         QMessageBox::warning(this, "Error", "Failed to load the image.");
     } else {
         customImage->setimage(Image);
+        startPreOcr();
     }
 }
 // 在cpp文件中实现exitApp
@@ -1200,17 +1222,25 @@ void MainWindow::on_language_selection_triggered()
     LanguageSelectionDialog dialog(this);
     dialog.setSelectedLanguageCodes(m_currentLanguageCodes);
     if (dialog.exec() == QDialog::Accepted) {
-        m_currentLanguageCodes = dialog.selectedLanguageCodes();
-        showFloatingMessage("已选择语言: " + m_currentLanguageCodes.join(", "), 2000);
-        
-        // 保存选择的语言设置到文件
-        QFile file("language_settings.txt");
-        if (file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
-            QTextStream out(&file);
-            for (const QString &code : m_currentLanguageCodes) {
-                out << code << "\n";
+        const QStringList newCodes = dialog.selectedLanguageCodes();
+        if (newCodes != m_currentLanguageCodes) {
+            m_currentLanguageCodes = newCodes;
+            showFloatingMessage("已选择语言: " + m_currentLanguageCodes.join(", "), 2000);
+
+            // 保存选择的语言设置到文件
+            QFile file("language_settings.txt");
+            if (file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+                QTextStream out(&file);
+                for (const QString &code : m_currentLanguageCodes) {
+                    out << code << "\n";
+                }
+                file.close();
             }
-            file.close();
+
+            // 语言变化使预识别缓存失效，并按新语言重新预识别
+            ++m_imageVersion;
+            m_preOcrCache.clear();
+            startPreOcr();
         }
     }
 }
@@ -1235,6 +1265,14 @@ void MainWindow::on_ocr_clicked() {
     this->text->clear();
     m_originalOcrText.clear();
     ++m_translationRequestId;
+    m_translationPending = false;
+
+    // 命中预识别缓存：直接显示，避免重复识别
+    if (m_preOcrCacheVersion == m_imageVersion && !m_preOcrCache.isEmpty()) {
+        applyOcrResult(m_preOcrCache);
+        return;
+    }
+
     showFloatingMessage("正在识别中，请稍候...", 1000);
 
     // QImage uses implicit sharing; this snapshot detaches if the source is later edited.
@@ -1251,41 +1289,17 @@ void MainWindow::on_ocr_clicked() {
     m_ocrWatcher->setFuture(QtConcurrent::run([this, image = std::move(inputImage), languageCodes]() {
         try {
             QString errorMessage;
-            if (!initializeTesseract(languageCodes, errorMessage)) {
+            const QString recognizedText = performOcr(image, languageCodes, errorMessage);
+            if (!errorMessage.isEmpty()) {
                 QMetaObject::invokeMethod(this, [this, errorMessage]() {
                     showFloatingMessage(errorMessage, 3000);
                 });
                 return;
             }
 
-            m_tessApi->SetPageSegMode(tesseract::PageSegMode::PSM_AUTO);
-
-            QImage grayImage = image.convertToFormat(QImage::Format_Grayscale8);
-            m_tessApi->SetImage(grayImage.constBits(),
-                                grayImage.width(),
-                                grayImage.height(),
-                                1,
-                                grayImage.bytesPerLine());
-
-            // 执行 OCR 识别
-            char* outText = m_tessApi->GetUTF8Text();
-            const QString recognizedText = outText ? QString::fromUtf8(outText) : QString();
-            delete[] outText;
-
             // --- 更新 UI ---
             QMetaObject::invokeMethod(this, [this, recognizedText]() {
-                if (!recognizedText.trimmed().isEmpty()) {
-                    m_originalOcrText = recognizedText;
-                    if (m_translationTargetCombo->currentIndex() > 0) {
-                        translateOcrText();
-                    } else {
-                        this->text->setPlainText(recognizedText);
-                        showFloatingMessage("识别完成", 1000);
-                    }
-                } else {
-                    m_originalOcrText.clear();
-                    showFloatingMessage("未识别到文字，请尝试提高图片清晰度", 2000);
-                }
+                applyOcrResult(recognizedText);
             });
 
         } catch (const std::exception& e) {
@@ -1295,4 +1309,78 @@ void MainWindow::on_ocr_clicked() {
             });
         }
     }));
+}
+
+void MainWindow::onImageChanged()
+{
+    // 图像内容发生变化（加载/撤销/重做/绘制/缩放等），预识别缓存随之失效
+    ++m_imageVersion;
+}
+
+QString MainWindow::performOcr(const QImage &image, const QStringList &languageCodes, QString &errorMessage)
+{
+    QMutexLocker locker(&m_tessMutex);
+
+    if (!initializeTesseract(languageCodes, errorMessage)) {
+        return QString();
+    }
+
+    m_tessApi->SetPageSegMode(tesseract::PageSegMode::PSM_AUTO);
+
+    QImage grayImage = image.convertToFormat(QImage::Format_Grayscale8);
+    m_tessApi->SetImage(grayImage.constBits(),
+                        grayImage.width(),
+                        grayImage.height(),
+                        1,
+                        grayImage.bytesPerLine());
+
+    // 执行 OCR 识别
+    char* outText = m_tessApi->GetUTF8Text();
+    const QString recognizedText = outText ? QString::fromUtf8(outText) : QString();
+    delete[] outText;
+
+    return recognizedText;
+}
+
+void MainWindow::startPreOcr()
+{
+    const quint64 version = m_imageVersion;
+    const QStringList languageCodes = m_currentLanguageCodes;
+
+    QImage inputImage = customImage->getImage();
+    if (inputImage.isNull()) {
+        return;
+    }
+
+    m_preOcrWatcher->setFuture(QtConcurrent::run([this, image = std::move(inputImage), languageCodes, version]() {
+        try {
+            QString errorMessage;
+            const QString recognizedText = performOcr(image, languageCodes, errorMessage);
+            // 仅当图像在此期间未发生变化时才写入缓存
+            QMetaObject::invokeMethod(this, [this, version, recognizedText]() {
+                if (version == m_imageVersion) {
+                    m_preOcrCache = recognizedText;
+                    m_preOcrCacheVersion = version;
+                }
+            });
+        } catch (const std::exception& e) {
+            qDebug() << "Pre-OCR Exception:" << e.what();
+        }
+    }));
+}
+
+void MainWindow::applyOcrResult(const QString &recognizedText)
+{
+    if (!recognizedText.trimmed().isEmpty()) {
+        m_originalOcrText = recognizedText;
+        if (m_translationTargetCombo->currentIndex() > 0) {
+            translateOcrText();
+        } else {
+            this->text->setPlainText(recognizedText);
+            showFloatingMessage("识别完成", 1000);
+        }
+    } else {
+        m_originalOcrText.clear();
+        showFloatingMessage("未识别到文字，请尝试提高图片清晰度", 2000);
+    }
 }

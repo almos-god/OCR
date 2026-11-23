@@ -29,6 +29,7 @@ protected:
     bool isSelecting; // 是否正在选择区域
     QRect selectionRect; // 选择的矩形区域
     QImage screenshotImage; // 保存的截图
+    QPixmap backgroundPixmap; // 预先抓取的原始屏幕截图，避免遮罩干扰
 };
 
 #endif // SCREENSHOTTOOL_H

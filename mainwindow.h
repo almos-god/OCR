@@ -20,6 +20,7 @@
 #include <QComboBox>
 #include <QHash>
 #include <QFutureWatcher>
+#include <QMutex>
 #include "enum_mappings.h"
 // Tesseract OCR相关头文件
 #include <tesseract/baseapi.h>
@@ -60,10 +61,14 @@ protected:
 private slots:
     void on_ocr_clicked();
     void on_language_selection_triggered();
+    void onImageChanged();
 
 private:
     void contextMenuEvent(QContextMenuEvent *event);
     bool initializeTesseract(const QStringList &languageCodes, QString &errorMessage);
+    QString performOcr(const QImage &image, const QStringList &languageCodes, QString &errorMessage);
+    void startPreOcr();
+    void applyOcrResult(const QString &recognizedText);
     Ui::MainWindow *ui;
     QPixmap *pix;
     QCustomImage* customImage;
@@ -101,16 +106,24 @@ private:
     QString m_originalOcrText;
     quint64 m_translationRequestId = 0;
     bool m_translationWorkerReady = false;
+    bool m_translationPending = false;
     
     // 当前选中的OCR语言代码列表
     QStringList m_currentLanguageCodes;
     
     QFutureWatcher<void> *m_ocrWatcher;
+    QFutureWatcher<void> *m_preOcrWatcher;
 
     // Tesseract API 实例（作为成员变量，避免重复创建和销毁）
     tesseract::TessBaseAPI* m_tessApi;
     QString m_tessdataPath;
     QString m_tessLanguages;
+
+    // 预识别缓存与图像版本控制
+    QMutex m_tessMutex;
+    quint64 m_imageVersion = 0;
+    QString m_preOcrCache;
+    quint64 m_preOcrCacheVersion = 0;
 
     void updateOcrControlsGeometry();
     void startTranslationWorker();
