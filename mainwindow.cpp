@@ -24,6 +24,7 @@
 #include "tessdata_utils.h"
 // Tesseract OCR相关头文件
 #include <tesseract/baseapi.h>
+#include <tesseract/resultiterator.h>
 
 // #include <leptonica/allheaders.h>  // 代码中未直接使用，暂时注释
 #include <QGraphicsBlurEffect>
@@ -43,7 +44,15 @@
 #include <QThread>
 #include <QLabel>
 #include <QTimer>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QVBoxLayout>
+#include <QFontMetrics>
+#include <QFontDatabase>
+#include <cmath>
+#include <memory>
 #include "language_selection_dialog.h"
+#include "lama_inpainter.h"
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -51,6 +60,8 @@ MainWindow::MainWindow(QWidget *parent)
     , m_currentLanguageCodes(QStringList() << "eng") // 默认使用英文
     , m_ocrWatcher(new QFutureWatcher<void>(this))
     , m_preOcrWatcher(new QFutureWatcher<void>(this))
+    , m_regionOcrWatcher(new QFutureWatcher<OcrBlockResult>(this))
+    , m_imageEditWatcher(new QFutureWatcher<QImage>(this))
     , m_tessApi(nullptr)
 {
     // 从文件读取保存的语言设置
@@ -339,6 +350,7 @@ MainWindow::MainWindow(QWidget *parent)
     this->close=new QPushButton(this);
     this->save=new QPushButton(this);
     this->copy=new QPushButton(this);
+    m_applyTranslationButton = new QPushButton(tr("回贴到图片"), this);
     this->text=new QTextEdit(this);
     m_translationTargetCombo = new QComboBox(this);
     m_translationWorker = new QProcess(this);
@@ -420,6 +432,52 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_translationWorker, &QProcess::readyReadStandardOutput,
             this, &MainWindow::handleTranslationWorkerOutput);
+    connect(m_applyTranslationButton, &QPushButton::clicked,
+            this, &MainWindow::startImageTranslation);
+    connect(m_regionOcrWatcher, &QFutureWatcher<OcrBlockResult>::finished, this, [this]() {
+        const OcrBlockResult result = m_regionOcrWatcher->result();
+        if (!m_pageTranslationActive)
+            return;
+        if (!result.errorMessage.isEmpty()) {
+            finishImageTranslation(result.errorMessage);
+            return;
+        }
+        if (result.regions.isEmpty()) {
+            finishImageTranslation("未检测到可回贴的文字区域");
+            return;
+        }
+        if (m_imageVersion != m_pageTranslationImageVersion) {
+            finishImageTranslation("处理期间图片发生了变化，请重新开始");
+            return;
+        }
+
+        m_pageTranslationRegions = result.regions;
+        if (!m_translationWorkerReady) {
+            startTranslationWorker();
+            if (m_translationWorker->state() == QProcess::NotRunning) {
+                finishImageTranslation("离线翻译组件未能启动");
+                return;
+            }
+            m_pageTranslationWaitingForWorker = true;
+            showFloatingMessage("文字区域已识别，正在加载翻译模型...", 2500);
+            return;
+        }
+        sendImageTranslationRequests();
+    });
+    connect(m_imageEditWatcher, &QFutureWatcher<QImage>::finished, this, [this]() {
+        if (!m_pageTranslationActive)
+            return;
+        if (m_imageVersion != m_pageTranslationImageVersion) {
+            finishImageTranslation("处理期间图片发生了变化，请重新开始");
+            return;
+        }
+        const QImage result = m_imageEditWatcher->result();
+        if (result.isNull()) {
+            finishImageTranslation("背景修复失败，请检查本地 LaMa 模型和运行库");
+            return;
+        }
+        showTranslatedImagePreview(result);
+    });
     connect(m_translationWorker, &QProcess::readyReadStandardError, this, [this]() {
         const QByteArray diagnostics = m_translationWorker->readAllStandardError().trimmed();
         if (!diagnostics.isEmpty()) {
@@ -433,12 +491,20 @@ MainWindow::MainWindow(QWidget *parent)
             m_translationPending = false;
             text->setPlainText(m_originalOcrText);
             showFloatingMessage("翻译组件未能启动，请重新构建并打包翻译依赖", 4000);
+            if (m_pageTranslationActive
+                && (m_pageTranslationWaitingForWorker || !m_pageTranslationRequests.isEmpty())) {
+                finishImageTranslation("离线翻译组件未能启动");
+            }
         }
     });
     connect(m_translationWorker, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this, [this](int, QProcess::ExitStatus) {
         m_translationWorkerReady = false;
         m_translationPending = false;
+        if (m_pageTranslationActive
+            && (m_pageTranslationWaitingForWorker || !m_pageTranslationRequests.isEmpty())) {
+            finishImageTranslation("离线翻译组件意外退出");
+        }
         if (m_translationTargetCombo->currentIndex() > 0) {
             showFloatingMessage("翻译组件已退出，请检查翻译模型和运行库", 4000);
         }
@@ -472,6 +538,12 @@ MainWindow::~MainWindow()
     if (m_preOcrWatcher->isRunning()) {
         m_preOcrWatcher->waitForFinished();
     }
+    if (m_regionOcrWatcher->isRunning()) {
+        m_regionOcrWatcher->waitForFinished();
+    }
+    if (m_imageEditWatcher->isRunning()) {
+        m_imageEditWatcher->waitForFinished();
+    }
     if (m_translationWorker->state() != QProcess::NotRunning) {
         m_translationWorker->terminate();
         if (!m_translationWorker->waitForFinished(2000)) {
@@ -490,8 +562,8 @@ MainWindow::~MainWindow()
 void MainWindow::updateOcrControlsGeometry()
 {
     const int panelWidth = width() - viewWidth;
-    const int buttonWidth = qMax(80, qMin(120, (panelWidth - 180) / 3));
-    const int comboWidth = qMax(120, panelWidth - 3 * buttonWidth);
+    const int buttonWidth = qMax(64, qMin(110, (panelWidth - 150) / 4));
+    const int comboWidth = qMax(120, panelWidth - 4 * buttonWidth);
     const int bottom = ui->ocr->isDown() ? 220 + viewHeight - 25 : viewHeight - 25;
 
     if (!ui->ocr->isDown()) {
@@ -500,6 +572,7 @@ void MainWindow::updateOcrControlsGeometry()
         this->close->setGeometry(offscreenX, bottom, buttonWidth, 25);
         this->save->setGeometry(offscreenX, bottom, buttonWidth, 25);
         this->copy->setGeometry(offscreenX, bottom, buttonWidth, 25);
+        m_applyTranslationButton->setGeometry(offscreenX, bottom, buttonWidth, 25);
         return;
     }
 
@@ -507,7 +580,8 @@ void MainWindow::updateOcrControlsGeometry()
     this->copy->setGeometry(right - buttonWidth, bottom, buttonWidth, 25);
     this->save->setGeometry(right - 2 * buttonWidth, bottom, buttonWidth, 25);
     this->close->setGeometry(right - 3 * buttonWidth, bottom, buttonWidth, 25);
-    m_translationTargetCombo->setGeometry(right - 3 * buttonWidth - comboWidth,
+    m_applyTranslationButton->setGeometry(right - 4 * buttonWidth, bottom, buttonWidth, 25);
+    m_translationTargetCombo->setGeometry(right - 4 * buttonWidth - comboWidth,
                                            bottom, comboWidth, 25);
 }
 
@@ -620,16 +694,54 @@ void MainWindow::handleTranslationWorkerOutput()
                 m_translationPending = false;
                 sendTranslationRequest();
             }
+            if (m_pageTranslationWaitingForWorker) {
+                m_pageTranslationWaitingForWorker = false;
+                sendImageTranslationRequests();
+            }
             continue;
         }
 
         if (response.contains("ready") && !response.value("ready").toBool()) {
             text->setPlainText(m_originalOcrText);
             showFloatingMessage(response.value("error").toString("翻译模型初始化失败"), 5000);
+            if (m_pageTranslationActive) {
+                finishImageTranslation(response.value("error").toString("翻译模型初始化失败"));
+            }
             continue;
         }
 
-        if (response.value("id").toVariant().toULongLong() != m_translationRequestId) {
+        const quint64 responseId = response.value("id").toVariant().toULongLong();
+        if (m_retiredPageTranslationRequests.remove(responseId))
+            continue;
+        const auto pageRequest = m_pageTranslationRequests.find(responseId);
+        if (pageRequest != m_pageTranslationRequests.end()) {
+            const int regionIndex = pageRequest.value();
+            m_pageTranslationRequests.erase(pageRequest);
+            if (!response.value("ok").toBool()) {
+                if (m_pageTranslationError.isEmpty()) {
+                    m_pageTranslationError = response.value("error").toString("文字块翻译失败");
+                }
+            } else {
+                const QString translatedText = response.value("translation").toString();
+                if (translatedText.trimmed().isEmpty()) {
+                    if (m_pageTranslationError.isEmpty()) {
+                        m_pageTranslationError = "有文字块的翻译结果为空";
+                    }
+                } else {
+                    m_pageTranslationRegions[regionIndex].translation = translatedText;
+                }
+            }
+            if (m_pageTranslationRequests.isEmpty()) {
+                if (m_pageTranslationError.isEmpty()) {
+                    startImageInpainting();
+                } else {
+                    finishImageTranslation(m_pageTranslationError);
+                }
+            }
+            continue;
+        }
+
+        if (responseId != m_translationRequestId) {
             continue;
         }
         if (!response.value("ok").toBool()) {
@@ -1342,6 +1454,85 @@ QString MainWindow::performOcr(const QImage &image, const QStringList &languageC
     return recognizedText;
 }
 
+OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
+                                            const QStringList &languageCodes)
+{
+    OcrBlockResult result;
+    if (image.isNull()) {
+        result.errorMessage = "识别失败：图片为空";
+        return result;
+    }
+
+    QMutexLocker locker(&m_tessMutex);
+    if (!initializeTesseract(languageCodes, result.errorMessage))
+        return result;
+
+    m_tessApi->SetPageSegMode(tesseract::PageSegMode::PSM_AUTO);
+    const QImage grayImage = image.convertToFormat(QImage::Format_Grayscale8);
+    m_tessApi->SetImage(grayImage.constBits(), grayImage.width(), grayImage.height(),
+                        1, grayImage.bytesPerLine());
+    if (m_tessApi->Recognize(nullptr) != 0) {
+        result.errorMessage = "文字区域识别失败";
+        return result;
+    }
+
+    std::unique_ptr<tesseract::ResultIterator> iterator(m_tessApi->GetIterator());
+    if (!iterator) {
+        result.errorMessage = "OCR 未返回文字区域";
+        return result;
+    }
+
+    const auto level = tesseract::PageIteratorLevel::RIL_TEXTLINE;
+    iterator->Begin();
+    do {
+        if (iterator->Empty(level))
+            continue;
+
+        std::unique_ptr<char[]> lineText(iterator->GetUTF8Text(level));
+        if (!lineText)
+            continue;
+
+        OcrTextRegion region;
+        region.text = QString::fromUtf8(lineText.get()).trimmed();
+        if (region.text.isEmpty())
+            continue;
+
+        int left = 0;
+        int top = 0;
+        int right = 0;
+        int bottom = 0;
+        if (!iterator->BoundingBox(level, &left, &top, &right, &bottom))
+            continue;
+
+        region.bounds = QRect(left, top, right - left, bottom - top)
+                            .intersected(image.rect());
+        if (region.bounds.isEmpty())
+            continue;
+        region.confidence = iterator->Confidence(level);
+
+        int x1 = 0;
+        int y1 = 0;
+        int x2 = 0;
+        int y2 = 0;
+        if (iterator->Baseline(level, &x1, &y1, &x2, &y2)) {
+            region.angleDegrees = std::atan2(y2 - y1, x2 - x1)
+                                  * 180.0 / 3.14159265358979323846;
+        }
+
+        bool underlined = false;
+        bool monospace = false;
+        bool smallcaps = false;
+        int pointSize = 0;
+        int fontId = 0;
+        iterator->WordFontAttributes(&region.bold, &region.italic, &underlined,
+                                     &monospace, &region.serif, &smallcaps,
+                                     &pointSize, &fontId);
+        result.regions.append(std::move(region));
+    } while (iterator->Next(level));
+
+    return result;
+}
+
 void MainWindow::startPreOcr()
 {
     const quint64 version = m_imageVersion;
@@ -1383,4 +1574,218 @@ void MainWindow::applyOcrResult(const QString &recognizedText)
         m_originalOcrText.clear();
         showFloatingMessage("未识别到文字，请尝试提高图片清晰度", 2000);
     }
+}
+
+void MainWindow::startImageTranslation()
+{
+    if (m_pageTranslationActive) {
+        showFloatingMessage("图片翻译正在处理中，请稍候...", 1500);
+        return;
+    }
+    if (m_translationTargetCombo->currentIndex() <= 0) {
+        showFloatingMessage("请先选择译文目标语言", 2000);
+        return;
+    }
+
+    m_pageTranslationSource = customImage->getImage();
+    if (m_pageTranslationSource.isNull()) {
+        showFloatingMessage("当前没有可处理的图片", 2000);
+        return;
+    }
+
+    m_pageTranslationActive = true;
+    m_pageTranslationWaitingForWorker = false;
+    m_pageTranslationRequests.clear();
+    m_pageTranslationRegions.clear();
+    m_pageTranslationError.clear();
+    m_pageTranslationTarget = m_translationTargetCombo->currentData().toString();
+    m_pageTranslationImageVersion = m_imageVersion;
+    m_applyTranslationButton->setEnabled(false);
+
+    const QImage image = m_pageTranslationSource;
+    const QStringList languages = m_currentLanguageCodes;
+    m_regionOcrWatcher->setFuture(QtConcurrent::run([this, image, languages]() {
+        return performOcrBlocks(image, languages);
+    }));
+    showFloatingMessage("正在识别文字区域...", 1500);
+}
+
+void MainWindow::sendImageTranslationRequests()
+{
+    if (!m_pageTranslationActive || !m_translationWorkerReady)
+        return;
+    if (m_translationWorker->state() == QProcess::NotRunning) {
+        finishImageTranslation("离线翻译组件未运行");
+        return;
+    }
+
+    m_pageTranslationRequests.clear();
+    for (int i = 0; i < m_pageTranslationRegions.size(); ++i) {
+        QJsonObject request;
+        const quint64 requestId = ++m_translationRequestId;
+        request.insert("id", static_cast<qint64>(requestId));
+        request.insert("text", m_pageTranslationRegions[i].text);
+        request.insert("target", m_pageTranslationTarget);
+        m_pageTranslationRequests.insert(requestId, i);
+
+        const QByteArray payload = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
+        if (m_translationWorker->write(payload) < 0) {
+            m_pageTranslationRequests.remove(requestId);
+            if (m_pageTranslationError.isEmpty())
+                m_pageTranslationError = "无法向离线翻译组件发送请求";
+        }
+    }
+
+    if (m_pageTranslationRequests.isEmpty()) {
+        if (m_pageTranslationError.isEmpty())
+            finishImageTranslation("没有可翻译的文字区域");
+        else
+            finishImageTranslation(m_pageTranslationError);
+        return;
+    }
+    showFloatingMessage("正在逐块翻译...", 1500);
+}
+
+void MainWindow::startImageInpainting()
+{
+    if (!m_pageTranslationActive || m_pageTranslationSource.isNull())
+        return;
+    if (m_imageVersion != m_pageTranslationImageVersion) {
+        finishImageTranslation("处理期间图片发生了变化，请重新开始");
+        return;
+    }
+
+    const QImage source = m_pageTranslationSource;
+    const QVector<OcrTextRegion> regions = m_pageTranslationRegions;
+    const QString modelPath = QDir(QCoreApplication::applicationDirPath())
+                                  .filePath("models/model.onnx");
+    m_imageEditWatcher->setFuture(QtConcurrent::run([source, regions, modelPath]() {
+        QImage mask(source.size(), QImage::Format_Grayscale8);
+        mask.fill(0);
+        {
+            QPainter painter(&mask);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Qt::white);
+            for (const OcrTextRegion &region : regions) {
+                painter.drawRect(region.bounds.adjusted(-4, -4, 4, 4)
+                                    .intersected(source.rect()));
+            }
+        }
+
+        LamaInpainter &inpainter = LamaInpainter::instance();
+        if (!inpainter.isReady() && !inpainter.loadModel(modelPath))
+            return QImage();
+        return inpainter.inpaint(source, mask);
+    }));
+    showFloatingMessage("正在修复原文字背景...", 2000);
+}
+
+void MainWindow::showTranslatedImagePreview(const QImage &image)
+{
+    QImage translatedImage = image.convertToFormat(QImage::Format_ARGB32);
+    QPainter painter(&translatedImage);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+
+    for (const OcrTextRegion &region : m_pageTranslationRegions) {
+        if (region.translation.trimmed().isEmpty())
+            continue;
+
+        const QRect bounds = region.bounds.adjusted(1, 1, -1, -1);
+        if (bounds.isEmpty())
+            continue;
+
+        QColor averageColor;
+        const QImage sample = m_pageTranslationSource.copy(bounds)
+                                  .convertToFormat(QImage::Format_RGB32);
+        qint64 red = 0;
+        qint64 green = 0;
+        qint64 blue = 0;
+        int samples = 0;
+        const int stride = qMax(1, qMin(sample.width(), sample.height()) / 12);
+        for (int y = 0; y < sample.height(); y += stride) {
+            for (int x = 0; x < sample.width(); x += stride) {
+                const QColor color = sample.pixelColor(x, y);
+                red += color.red();
+                green += color.green();
+                blue += color.blue();
+                ++samples;
+            }
+        }
+        if (samples > 0) {
+            averageColor = QColor(static_cast<int>(red / samples),
+                                  static_cast<int>(green / samples),
+                                  static_cast<int>(blue / samples));
+        }
+        const QColor inkColor = averageColor.value() >= 128 ? Qt::black : Qt::white;
+
+        QFont font(QFontDatabase::systemFont(QFontDatabase::GeneralFont));
+        font.setStyleHint(region.serif ? QFont::Serif : QFont::SansSerif);
+        font.setBold(region.bold);
+        font.setItalic(region.italic);
+        int pixelSize = qMax(8, static_cast<int>(bounds.height() * 0.8));
+        const QRect textBounds(0, 0, qMax(1, bounds.width() - 4),
+                               qMax(1, bounds.height() - 4));
+        const int flags = Qt::AlignCenter | Qt::TextWordWrap;
+        while (pixelSize > 8) {
+            font.setPixelSize(pixelSize);
+            const QSize measuredSize = QFontMetrics(font)
+                                           .boundingRect(textBounds, flags,
+                                                        region.translation).size();
+            if (measuredSize.width() <= textBounds.width()
+                && measuredSize.height() <= textBounds.height()) {
+                break;
+            }
+            --pixelSize;
+        }
+        font.setPixelSize(pixelSize);
+
+        painter.save();
+        painter.setFont(font);
+        painter.setPen(inkColor);
+        painter.translate(bounds.center());
+        painter.rotate(qBound(-90.0, region.angleDegrees, 90.0));
+        painter.drawText(QRect(-bounds.width() / 2, -bounds.height() / 2,
+                               bounds.width(), bounds.height()),
+                         flags, region.translation);
+        painter.restore();
+    }
+    painter.end();
+
+    QDialog previewDialog(this);
+    previewDialog.setWindowTitle("译文回贴预览");
+    auto *layout = new QVBoxLayout(&previewDialog);
+    auto *imageLabel = new QLabel(&previewDialog);
+    imageLabel->setAlignment(Qt::AlignCenter);
+    imageLabel->setPixmap(QPixmap::fromImage(translatedImage).scaled(
+        1100, 720, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    layout->addWidget(imageLabel);
+
+    auto *buttons = new QDialogButtonBox(&previewDialog);
+    QPushButton *applyButton = buttons->addButton("应用到当前图片",
+                                                   QDialogButtonBox::AcceptRole);
+    QPushButton *cancelButton = buttons->addButton(QDialogButtonBox::Cancel);
+    connect(applyButton, &QPushButton::clicked, &previewDialog, &QDialog::accept);
+    connect(cancelButton, &QPushButton::clicked, &previewDialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    previewDialog.resize(qMin(1160, width()), qMin(800, height()));
+
+    if (previewDialog.exec() == QDialog::Accepted) {
+        customImage->applyEditedImage(translatedImage);
+        startPreOcr();
+    }
+    finishImageTranslation();
+}
+
+void MainWindow::finishImageTranslation(const QString &errorMessage)
+{
+    m_pageTranslationActive = false;
+    m_pageTranslationWaitingForWorker = false;
+    for (auto it = m_pageTranslationRequests.cbegin();
+         it != m_pageTranslationRequests.cend(); ++it) {
+        m_retiredPageTranslationRequests.insert(it.key());
+    }
+    m_pageTranslationRequests.clear();
+    m_applyTranslationButton->setEnabled(true);
+    if (!errorMessage.isEmpty())
+        showFloatingMessage(errorMessage, 3500);
 }

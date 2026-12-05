@@ -244,6 +244,21 @@ QCustomImage::QCustomImage(int width, int height)
             // 可以选择显示默认图像或者采取其他措施
         }
     }
+    void QCustomImage::applyEditedImage(const QImage &newimage)
+    {
+        if (newimage.isNull())
+            return;
+
+        originalImage = newimage;
+        addimage();
+        const int scaledWidth = static_cast<int>(width * image_factor);
+        const int scaledHeight = static_cast<int>(height * image_factor);
+        image = originalImage.scaled(scaledWidth, scaledHeight,
+                                     Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        rect.setSize(QSizeF(scaledWidth, scaledHeight));
+        update();
+        emit refresh_signals();
+    }
     // 进行缩放
     void QCustomImage::doScaling(qreal factor)
     {

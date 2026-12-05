@@ -289,7 +289,6 @@ QImage LamaInpainter::inpaint(const QImage &image, const QImage &maskGray)
     QImage result(W, H, QImage::Format_RGB888);
     for (int y = 0; y < H; ++y) {
         uchar *line = result.scanLine(y);
-        const uchar *origLine = img.constScanLine(y);
         for (int x = 0; x < W; ++x) {
             float r = outData[0 * HW + y * W + x];
             float g = outData[1 * HW + y * W + x];
@@ -297,18 +296,17 @@ QImage LamaInpainter::inpaint(const QImage &image, const QImage &maskGray)
             r = std::min(1.0f, std::max(0.0f, r));
             g = std::min(1.0f, std::max(0.0f, g));
             b = std::min(1.0f, std::max(0.0f, b));
-            // 按羽化 alpha 与原图混合：mask 内用 LaMa 结果，边缘平滑过渡，mask 外保留原图
-            const float a = alpha[y * W + x];
-            const float origR = origLine[x * 3 + 0] / 255.0f;
-            const float origG = origLine[x * 3 + 1] / 255.0f;
-            const float origB = origLine[x * 3 + 2] / 255.0f;
-            r = r * a + origR * (1.0f - a);
-            g = g * a + origG * (1.0f - a);
-            b = b * a + origB * (1.0f - a);
             line[x * 3 + 0] = static_cast<uchar>(r * 255.0f);
             line[x * 3 + 1] = static_cast<uchar>(g * 255.0f);
             line[x * 3 + 2] = static_cast<uchar>(b * 255.0f);
         }
+    }
+
+    QImage alphaImage(W, H, QImage::Format_Grayscale8);
+    for (int y = 0; y < H; ++y) {
+        uchar *line = alphaImage.scanLine(y);
+        for (int x = 0; x < W; ++x)
+            line[x] = static_cast<uchar>(alpha[y * W + x] * 255.0f);
     }
 
     api_->ReleaseValue(inputImg);
@@ -316,6 +314,26 @@ QImage LamaInpainter::inpaint(const QImage &image, const QImage &maskGray)
     api_->ReleaseValue(output);
     api_->ReleaseMemoryInfo(memInfo);
 
-    // 6. 缩放回原尺寸返回
-    return result.scaled(image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    // Restore the original high-resolution pixels outside the feathered mask.
+    const QImage original = image.convertToFormat(QImage::Format_RGB888);
+    const QImage restored = result.scaled(image.size(), Qt::IgnoreAspectRatio,
+                                          Qt::SmoothTransformation);
+    const QImage fullAlpha = alphaImage.scaled(image.size(), Qt::IgnoreAspectRatio,
+                                               Qt::SmoothTransformation);
+    QImage composite(image.size(), QImage::Format_RGB888);
+    for (int y = 0; y < image.height(); ++y) {
+        const uchar *sourceLine = original.constScanLine(y);
+        const uchar *restoredLine = restored.constScanLine(y);
+        const uchar *alphaLine = fullAlpha.constScanLine(y);
+        uchar *outputLine = composite.scanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            const float a = alphaLine[x] / 255.0f;
+            for (int channel = 0; channel < 3; ++channel) {
+                outputLine[x * 3 + channel] = static_cast<uchar>(
+                    restoredLine[x * 3 + channel] * a
+                    + sourceLine[x * 3 + channel] * (1.0f - a));
+            }
+        }
+    }
+    return composite;
 }

@@ -21,6 +21,9 @@
 #include <QHash>
 #include <QFutureWatcher>
 #include <QMutex>
+#include <QRect>
+#include <QSet>
+#include <QVector>
 #include "enum_mappings.h"
 // Tesseract OCR相关头文件
 #include <tesseract/baseapi.h>
@@ -32,6 +35,24 @@ namespace Ui {
 class MainWindow;
 }
 QT_END_NAMESPACE
+
+struct OcrTextRegion
+{
+    QRect bounds;
+    QString text;
+    QString translation;
+    qreal angleDegrees = 0.0;
+    float confidence = 0.0f;
+    bool bold = false;
+    bool italic = false;
+    bool serif = false;
+};
+
+struct OcrBlockResult
+{
+    QVector<OcrTextRegion> regions;
+    QString errorMessage;
+};
 
 class MainWindow : public QMainWindow
 {
@@ -62,13 +83,19 @@ private slots:
     void on_ocr_clicked();
     void on_language_selection_triggered();
     void onImageChanged();
+    void startImageTranslation();
 
 private:
     void contextMenuEvent(QContextMenuEvent *event);
     bool initializeTesseract(const QStringList &languageCodes, QString &errorMessage);
     QString performOcr(const QImage &image, const QStringList &languageCodes, QString &errorMessage);
+    OcrBlockResult performOcrBlocks(const QImage &image, const QStringList &languageCodes);
     void startPreOcr();
     void applyOcrResult(const QString &recognizedText);
+    void sendImageTranslationRequests();
+    void startImageInpainting();
+    void showTranslatedImagePreview(const QImage &image);
+    void finishImageTranslation(const QString &errorMessage = QString());
     Ui::MainWindow *ui;
     QPixmap *pix;
     QCustomImage* customImage;
@@ -99,6 +126,7 @@ private:
     QPushButton* close;
     QPushButton* save;
     QPushButton* copy;
+    QPushButton* m_applyTranslationButton;
     QTextEdit* text;
     QComboBox* m_translationTargetCombo;
     QProcess* m_translationWorker;
@@ -113,6 +141,18 @@ private:
     
     QFutureWatcher<void> *m_ocrWatcher;
     QFutureWatcher<void> *m_preOcrWatcher;
+    QFutureWatcher<OcrBlockResult> *m_regionOcrWatcher;
+    QFutureWatcher<QImage> *m_imageEditWatcher;
+
+    QImage m_pageTranslationSource;
+    QVector<OcrTextRegion> m_pageTranslationRegions;
+    QHash<quint64, int> m_pageTranslationRequests;
+    QSet<quint64> m_retiredPageTranslationRequests;
+    QString m_pageTranslationTarget;
+    QString m_pageTranslationError;
+    quint64 m_pageTranslationImageVersion = 0;
+    bool m_pageTranslationActive = false;
+    bool m_pageTranslationWaitingForWorker = false;
 
     // Tesseract API 实例（作为成员变量，避免重复创建和销毁）
     tesseract::TessBaseAPI* m_tessApi;
