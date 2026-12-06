@@ -11,8 +11,9 @@ DrawingPadPro是一个功能丰富的图像处理与OCR识别工具，基于Qt�
 
 ## 2. 图像转文字功能（OCR）
 - **引擎支持**：基于 Tesseract OCR 文本识别引擎，通过 Qt 调用实现。
-- **跨平台依赖**：程序直接使用 Tesseract API 识别图像，不再依赖 OpenCV。Windows 使用项目提供的 Tesseract DLL；Linux/macOS 使用本机安装的 Tesseract 开发库（通过 `pkg-config` 检测）。FreeBSD 15 amd64 可用 `scripts/build-freebsd.sh` 自动从 FreeBSD 包仓库获取运行库，并将运行所需的库和 Qt 插件放入构建输出目录。
+- **跨平台依赖**：程序直接使用 Tesseract API 识别图像。OpenCV 4 为可选依赖：Linux/macOS/FreeBSD 通过 `pkg-config` 检测到 `opencv4` 时用于清晰度检测、锐化和 OCR 输入放大；未安装时使用 Qt 图像处理回退。Windows 使用项目提供的 Tesseract DLL；Linux/macOS 使用本机安装的 Tesseract 开发库。FreeBSD 15 amd64 可用 `scripts/build-freebsd.sh` 自动从 FreeBSD 包仓库获取运行库，并将运行所需的库和 Qt 插件放入构建输出目录。
 - **语言数据**：启动时扫描程序目录和项目目录下的 `tessdata` 文件夹，只列出可用的 `.traineddata` 模型。构建时将 `bin/tessdata` 与项目 `tessdata` 中的有效模型复制到程序旁；Git LFS 指针文件会被忽略。模型采用 Apache License 2.0。
+- **日漫竖排识别**：日语识别会用稀疏文字区域补充整页检测，并在 `jpn_vert.traineddata` 可用时对候选区域进行垂直文字复识别；模型不可用时回退到常规日语 OCR。
 - **识别速度**：同一语言组合复用已初始化的 Tesseract 引擎，并使用不做自动方向检测的页面分割模式；Unix 构建产物请用 `run-drawing.sh` 启动，默认限制 OCR 为单线程以避免 OpenMP 过度并行。识别旋转文字时请先旋正图像。
 - **Debian/Ubuntu 依赖安装**：`sudo apt install pkg-config libtesseract-dev`。项目使用仓库中已有的语言模型，不需要为模型额外安装 `tesseract-ocr` 语言包。Linux 构建时会自动下载并打包 Qt SVG 运行库和图标插件；Windows 发布时请使用 `windeployqt` 部署 Qt SVG 图像格式和图标引擎插件，以确保 SVG 按钮图标可显示。
 - **FreeBSD 构建**：在 FreeBSD 15 amd64 上安装 C++ 编译器、Qt 6 开发工具、`pkg` 和 `pkg-config` 后运行 `scripts/build-freebsd.sh`。首次构建会从系统配置的 FreeBSD 包仓库下载依赖到项目 `bin/freebsd/15/amd64`，并在 `build/freebsd-15-amd64` 生成包含运行库、Qt 插件和 OCR 模型的输出。最终运行机器无需单独安装 Tesseract 或语言模型；从源码构建仍需要编译器和 Qt 开发工具。
@@ -91,12 +92,3 @@ DrawingPadPro是一个功能丰富的图像处理与OCR识别工具，基于Qt�
   - 便于功能迭代
 
 ---
-
-### 优化说明：
-1. 修复了原文的换行和空格问题
-2. 使用标准 Markdown 标题层级（`#` → `##`）
-3. 为列表项添加了规范的缩进和符号
-4. 突出关键功能点（加粗+分类）
-5. 移除冗余描述，提升可读性
-
-如果需要进一步调整（如强调特定技术细节或添加示例代码），可随时补充。

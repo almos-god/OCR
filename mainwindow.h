@@ -39,6 +39,7 @@ QT_END_NAMESPACE
 struct OcrTextRegion
 {
     QRect bounds;
+    QRect layoutBounds;
     QString text;
     QString translation;
     qreal angleDegrees = 0.0;
@@ -81,7 +82,7 @@ protected:
 
 private slots:
     void on_ocr_clicked();
-    void on_language_selection_triggered();
+    void showLanguageSelectionDialog();
     void onImageChanged();
     void startImageTranslation();
 
@@ -153,6 +154,7 @@ private:
     quint64 m_pageTranslationImageVersion = 0;
     bool m_pageTranslationActive = false;
     bool m_pageTranslationWaitingForWorker = false;
+    bool m_ocrPanelOpen = false;
 
     // Tesseract API 实例（作为成员变量，避免重复创建和销毁）
     tesseract::TessBaseAPI* m_tessApi;

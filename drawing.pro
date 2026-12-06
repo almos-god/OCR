@@ -39,6 +39,14 @@ HEADERS += \
 # LaMa 图像修复依赖的 ONNX Runtime（头文件已随工程放置，各平台均能定位）
 INCLUDEPATH += $$PWD/third_party/onnxruntime/include
 
+unix {
+    packagesExist(opencv4) {
+        CONFIG += link_pkgconfig
+        PKGCONFIG += opencv4
+        DEFINES += OCR_HAVE_OPENCV
+    }
+}
+
 win32 {
     # Windows 发行包使用仓库中的 Tesseract DLL。
     INCLUDEPATH += $$PWD/bin/include

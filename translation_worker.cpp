@@ -91,7 +91,11 @@ QJsonObject translate(const QJsonObject &request,
     const std::vector<std::vector<std::string>> targetPrefix{{
         targetLanguage.toStdString()
     }};
-    const auto results = translator.translate_batch(sourceBatch, targetPrefix);
+    ctranslate2::TranslationOptions options;
+    options.max_input_length = sourceTokens.size();
+    options.max_decoding_length = std::max(
+        options.max_decoding_length, sourceTokens.size() * 3 + 64);
+    const auto results = translator.translate_batch(sourceBatch, targetPrefix, options);
     if (results.empty() || results.front().hypotheses.empty()) {
         response.insert("ok", false);
         response.insert("error", "翻译模型未返回结果");

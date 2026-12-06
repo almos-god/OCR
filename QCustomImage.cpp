@@ -222,6 +222,8 @@ QCustomImage::QCustomImage(int width, int height)
     }
     void QCustomImage::setimage(QImage newimage)
     {
+        newimage.setDevicePixelRatio(1.0);
+        prepareGeometryChange();
         this->originalImage = newimage;
         buffer.clear();
         now=0;
@@ -249,7 +251,10 @@ QCustomImage::QCustomImage(int width, int height)
         if (newimage.isNull())
             return;
 
-        originalImage = newimage;
+        QImage pixelImage = newimage;
+        pixelImage.setDevicePixelRatio(1.0);
+        prepareGeometryChange();
+        originalImage = pixelImage;
         addimage();
         const int scaledWidth = static_cast<int>(width * image_factor);
         const int scaledHeight = static_cast<int>(height * image_factor);
@@ -1612,23 +1617,27 @@ QCustomImage::QCustomImage(int width, int height)
     }
     void QCustomImage::size()
     {
-        // 创建size_Dialog对话框对象，这里使用堆分配以避免局部变量生命周期问题
-        size_Dialog* dialog1 = new size_Dialog();
-        dialog1->setpixel_x(width);
-        dialog1->setpixel_y(height);
+        QWidget *dialogParent = nullptr;
+        if (scene() && !scene()->views().isEmpty())
+            dialogParent = scene()->views().constFirst()->window();
 
-        if (dialog1->exec() == QDialog::Accepted) {
-            if (dialog1->getstate() == true) {
+        size_Dialog dialog(dialogParent);
+        dialog.setWindowModality(dialogParent ? Qt::WindowModal : Qt::ApplicationModal);
+        dialog.setpixel_x(width);
+        dialog.setpixel_y(height);
+
+        if (dialog.exec() == QDialog::Accepted) {
+            if (dialog.getstate() == true) {
                 // 根据百分比计算新的尺寸
-                width = static_cast<int>(static_cast<double>(dialog1->getpercentage_x()) / 100 * width);
-                height = static_cast<int>(static_cast<double>(dialog1->getpercentage_y()) / 100 * height);
+                width = static_cast<int>(static_cast<double>(dialog.getpercentage_x()) / 100 * width);
+                height = static_cast<int>(static_cast<double>(dialog.getpercentage_y()) / 100 * height);
                 qDebug() << "比率" << width;
                 qDebug() << "比率" << height;
             }
             else {
                 // 获取用户输入的像素尺寸
-                width = dialog1->getpixel_x();
-                height = dialog1->getpixel_y();
+                width = dialog.getpixel_x();
+                height = dialog.getpixel_y();
                 qDebug() << "像素" << width;
                 qDebug() << "像素" << height;
             }
@@ -1641,8 +1650,6 @@ QCustomImage::QCustomImage(int width, int height)
             rect.setSize(QSizeF(width, height));
             emit refresh_signals();
         }
-        // 释放对话框对象内存
-        delete dialog1;
     }
 
     void QCustomImage::color_extractor(QGraphicsSceneMouseEvent *event, int mouse) {

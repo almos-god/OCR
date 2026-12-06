@@ -104,13 +104,20 @@ LanguageSelectionDialog::LanguageSelectionDialog(QWidget *parent)
     , m_selectedLanguageCodes(QStringList() << "eng") // 默认选择英文
     , m_languageListWidget(new QListWidget)
 {
-    // 启用窗口透明效果
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowSystemMenuHint | Qt::Window);
+#ifdef Q_OS_WIN
     setAttribute(Qt::WA_TranslucentBackground, true);
-    
-    // 设置窗口背景透明度为75%
+#else
+    setAttribute(Qt::WA_TranslucentBackground, false);
+#endif
+
     QPalette palette = this->palette();
-    palette.setColor(QPalette::Window, QColor(255, 255, 255, 191)); // 191 = 255 * 0.75
+    palette.setColor(QPalette::Window,
+#ifdef Q_OS_WIN
+                     QColor(255, 255, 255, 191));
+#else
+                     Qt::white);
+#endif
     this->setPalette(palette);
     
     initUI();
@@ -156,6 +163,9 @@ void LanguageSelectionDialog::paintEvent(QPaintEvent *event)
     int width = rect.width();
     int height = rect.height();
     int borderRadius = 20; // 圆角半径
+#ifndef Q_OS_WIN
+    painter.fillRect(rect, Qt::white);
+#endif
     
     // 创建圆角矩形路径
     QPainterPath backgroundPath;

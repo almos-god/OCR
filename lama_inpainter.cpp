@@ -2,6 +2,7 @@
 
 #include <QDebug>
 #include <QByteArray>
+#include <QPainter>
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -204,11 +205,27 @@ QImage LamaInpainter::inpaint(const QImage &image, const QImage &maskGray)
         return QImage();
     };
 
-    // 1. 图像预处理：RGB888 -> resize 512 -> NCHW /255
-    QImage img = image.convertToFormat(QImage::Format_RGB888);
-    if (img.isNull())
+    if (image.size() != maskGray.size())
+        return fail("image and mask dimensions do not match");
+
+    // Fit the page into the model canvas without distorting its aspect ratio.
+    const QImage source = image.convertToFormat(QImage::Format_RGB888);
+    if (source.isNull())
         return fail("image convertToFormat");
-    img = img.scaled(W, H, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    const qreal scale = qMin(static_cast<qreal>(W) / source.width(),
+                             static_cast<qreal>(H) / source.height());
+    const QSize fittedSize(qMax(1, qRound(source.width() * scale)),
+                           qMax(1, qRound(source.height() * scale)));
+    const QRect fittedRect((W - fittedSize.width()) / 2,
+                           (H - fittedSize.height()) / 2,
+                           fittedSize.width(), fittedSize.height());
+    QImage img(W, H, QImage::Format_RGB888);
+    img.fill(source.pixel(0, 0));
+    {
+        QPainter painter(&img);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(fittedRect, source);
+    }
 
     std::vector<float> inputTensor(3 * HW);
     for (int y = 0; y < H; ++y) {
@@ -220,11 +237,17 @@ QImage LamaInpainter::inpaint(const QImage &image, const QImage &maskGray)
         }
     }
 
-    // 2. mask：灰度 -> resize -> 二值 -> 膨胀
-    QImage mask = maskGray.convertToFormat(QImage::Format_Grayscale8);
-    if (mask.isNull())
+    // Scale the mask through the same fitted rectangle so its coordinates stay aligned.
+    const QImage sourceMask = maskGray.convertToFormat(QImage::Format_Grayscale8);
+    if (sourceMask.isNull())
         return fail("mask convertToFormat");
-    mask = mask.scaled(W, H, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+    QImage mask(W, H, QImage::Format_Grayscale8);
+    mask.fill(0);
+    {
+        QPainter painter(&mask);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        painter.drawImage(fittedRect, sourceMask);
+    }
 
     std::vector<float> maskTensor(HW, 0.0f);
     for (int y = 0; y < H; ++y) {
@@ -314,15 +337,14 @@ QImage LamaInpainter::inpaint(const QImage &image, const QImage &maskGray)
     api_->ReleaseValue(output);
     api_->ReleaseMemoryInfo(memInfo);
 
-    // Restore the original high-resolution pixels outside the feathered mask.
-    const QImage original = image.convertToFormat(QImage::Format_RGB888);
-    const QImage restored = result.scaled(image.size(), Qt::IgnoreAspectRatio,
-                                          Qt::SmoothTransformation);
-    const QImage fullAlpha = alphaImage.scaled(image.size(), Qt::IgnoreAspectRatio,
-                                               Qt::SmoothTransformation);
+    // Crop away model padding before scaling back to the original page dimensions.
+    const QImage restored = result.copy(fittedRect).scaled(
+        image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    const QImage fullAlpha = alphaImage.copy(fittedRect).scaled(
+        image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     QImage composite(image.size(), QImage::Format_RGB888);
     for (int y = 0; y < image.height(); ++y) {
-        const uchar *sourceLine = original.constScanLine(y);
+        const uchar *sourceLine = source.constScanLine(y);
         const uchar *restoredLine = restored.constScanLine(y);
         const uchar *alphaLine = fullAlpha.constScanLine(y);
         uchar *outputLine = composite.scanLine(y);
