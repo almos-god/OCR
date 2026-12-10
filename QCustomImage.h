@@ -46,6 +46,7 @@ public:
     void setborderWidth(int width);
     void setimage(QImage newimage);
     void applyEditedImage(const QImage &newimage);
+    static QImage sharpenImage(const QImage &source);
     void doScaling(qreal factor);
 
     // 图形绘制方法

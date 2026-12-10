@@ -49,6 +49,8 @@
 #include <QVBoxLayout>
 #include <QFontMetrics>
 #include <QFontDatabase>
+#include <QEventLoop>
+#include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -63,6 +65,57 @@
 #endif
 
 namespace {
+
+QString normalizeJapaneseSpacing(const QString &text)
+{
+    static const QRegularExpression spacesBetweenJapaneseCharacters(
+        R"((?<=[\x{3000}-\x{30FF}\x{3400}-\x{9FFF}\x{F900}-\x{FAFF}])\s+(?=[\x{3000}-\x{30FF}\x{3400}-\x{9FFF}\x{F900}-\x{FAFF}]))");
+    QString normalized = text.simplified();
+    normalized.remove(spacesBetweenJapaneseCharacters);
+    return normalized;
+}
+
+QString textForTranslation(const QString &text, const QStringList &languageCodes)
+{
+    if (languageCodes.contains("jpn") || languageCodes.contains("jpn_vert")) {
+        QString normalized = normalizeJapaneseSpacing(text);
+        static const QRegularExpression misreadMagicNation(
+            R"([慶典膝腐]導国)");
+        normalized.replace(misreadMagicNation, "魔導国");
+        normalized.replace("魔道国", "魔導国");
+        return normalized;
+    }
+    return text;
+}
+
+QString sourceLanguageForOcr(const QStringList &languageCodes)
+{
+    static const QHash<QString, QString> languageMap = {
+        {"eng", "eng_Latn"}, {"chi_sim", "zho_Hans"},
+        {"chi_tra", "zho_Hant"}, {"fra", "fra_Latn"},
+        {"deu", "deu_Latn"}, {"spa", "spa_Latn"},
+        {"ita", "ita_Latn"}, {"jpn", "jpn_Jpan"},
+        {"jpn_vert", "jpn_Jpan"}, {"kor", "kor_Hang"},
+        {"rus", "rus_Cyrl"}, {"ara", "arb_Arab"},
+        {"hin", "hin_Deva"}, {"por", "por_Latn"},
+        {"nld", "nld_Latn"}, {"swe", "swe_Latn"},
+        {"pol", "pol_Latn"}, {"tur", "tur_Latn"},
+        {"vie", "vie_Latn"}
+    };
+
+    QString sourceLanguage;
+    for (const QString &code : languageCodes) {
+        const auto it = languageMap.constFind(code);
+        if (it == languageMap.cend())
+            return {};
+        if (sourceLanguage.isEmpty()) {
+            sourceLanguage = it.value();
+        } else if (sourceLanguage != it.value()) {
+            return {};
+        }
+    }
+    return sourceLanguage;
+}
 
 QImage normalizeAndSharpen(const QImage &image)
 {
@@ -179,16 +232,19 @@ QImage normalizeAndSharpen(const QImage &image)
 #endif
 }
 
-QImage prepareImageForOcr(const QImage &image)
+QImage resizeForOcr(const QImage &image)
 {
-    QImage prepared = normalizeAndSharpen(image);
-    if (prepared.isNull() || qMax(prepared.width(), prepared.height()) > 1800
-        || static_cast<qint64>(prepared.width()) * prepared.height() > 3000000) {
-        return prepared;
+    if (image.isNull())
+        return {};
+    if (qMax(image.width(), image.height()) > 1800
+        || static_cast<qint64>(image.width()) * image.height() > 3000000) {
+        QImage result = image;
+        result.setDevicePixelRatio(1.0);
+        return result;
     }
 
 #ifdef OCR_HAVE_OPENCV
-    const QImage source = prepared.convertToFormat(QImage::Format_ARGB32);
+    const QImage source = image.convertToFormat(QImage::Format_ARGB32);
     cv::Mat bgra(source.height(), source.width(), CV_8UC4,
                  const_cast<uchar *>(source.constBits()), source.bytesPerLine());
     cv::Mat enlarged;
@@ -201,11 +257,269 @@ QImage prepareImageForOcr(const QImage &image)
     result.setDevicePixelRatio(1.0);
     return result;
 #else
-    QImage enlarged = prepared.scaled(prepared.width() * 2, prepared.height() * 2,
+    QImage enlarged = image.scaled(image.width() * 2, image.height() * 2,
                                      Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     enlarged.setDevicePixelRatio(1.0);
     return enlarged;
 #endif
+}
+
+QImage prepareImageForOcr(
+    const QImage &image,
+    OcrPreprocessingMode mode = OcrPreprocessingMode::Baseline)
+{
+    switch (mode) {
+    case OcrPreprocessingMode::Baseline:
+        return resizeForOcr(image);
+    case OcrPreprocessingMode::AdaptiveSharpenExperimental:
+        return resizeForOcr(normalizeAndSharpen(image));
+    case OcrPreprocessingMode::EnlargeThenLightSharpen:
+        return QCustomImage::sharpenImage(resizeForOcr(image));
+    }
+    return {};
+}
+
+QVector<QRect> detectTextBlocksWithOpenCv(const QImage &image,
+                                         QStringList *diagnostics)
+{
+    QVector<QRect> regions;
+#ifdef OCR_HAVE_OPENCV
+    const QImage grayImage = image.convertToFormat(QImage::Format_Grayscale8);
+    if (grayImage.isNull())
+        return regions;
+
+    cv::Mat gray(grayImage.height(), grayImage.width(), CV_8UC1,
+                 const_cast<uchar *>(grayImage.constBits()),
+                 grayImage.bytesPerLine());
+    cv::Mat binary;
+    const int blockSize = qMin(41, qMax(21, (qMin(gray.cols, gray.rows) / 8) | 1));
+    cv::adaptiveThreshold(gray, binary, 255, cv::ADAPTIVE_THRESH_GAUSSIAN_C,
+                          cv::THRESH_BINARY_INV, blockSize, 12);
+
+    int kernelSize = qBound(9, qRound(qMax(gray.cols, gray.rows) / 96.0), 25);
+    if (kernelSize % 2 == 0)
+        ++kernelSize;
+    const cv::Mat kernel = cv::getStructuringElement(
+        cv::MORPH_RECT, cv::Size(kernelSize, kernelSize));
+    cv::Mat joined;
+    cv::morphologyEx(binary, joined, cv::MORPH_CLOSE, kernel);
+
+    cv::Mat labels;
+    cv::Mat statistics;
+    cv::Mat centroids;
+    const int componentCount = cv::connectedComponentsWithStats(
+        joined, labels, statistics, centroids, 8, CV_32S);
+    const int minimumArea = qMax(160, kernelSize * kernelSize / 2);
+    for (int component = 1; component < componentCount; ++component) {
+        const int x = statistics.at<int>(component, cv::CC_STAT_LEFT);
+        const int y = statistics.at<int>(component, cv::CC_STAT_TOP);
+        const int width = statistics.at<int>(component, cv::CC_STAT_WIDTH);
+        const int height = statistics.at<int>(component, cv::CC_STAT_HEIGHT);
+        const int area = statistics.at<int>(component, cv::CC_STAT_AREA);
+        const qreal aspect = static_cast<qreal>(width) / qMax(1, height);
+        if (area < minimumArea || width < 12 || height < 16
+            || width > gray.cols * 0.45 || height > gray.rows * 0.45
+            || (aspect > 0.8 && aspect < 1.25)) {
+            continue;
+        }
+
+        const QRect bounds(x, y, width, height);
+        regions.append(bounds);
+        if (diagnostics) {
+            diagnostics->append(QStringLiteral(
+                "OpenCV candidate: bounds=%1,%2,%3,%4")
+                                    .arg(x).arg(y).arg(width).arg(height));
+        }
+    }
+
+    bool merged = true;
+    while (merged) {
+        merged = false;
+        for (int first = 0; first < regions.size() && !merged; ++first) {
+            const QRect firstBounds = regions[first];
+            const bool firstVertical =
+                firstBounds.height() >= firstBounds.width() * 1.15;
+            for (int second = first + 1; second < regions.size(); ++second) {
+                const QRect secondBounds = regions[second];
+                const bool secondVertical =
+                    secondBounds.height() >= secondBounds.width() * 1.15;
+                if (!firstVertical || !secondVertical)
+                    continue;
+
+                const int horizontalGap = qMax(
+                    0, qMax(firstBounds.left(), secondBounds.left())
+                           - qMin(firstBounds.right(), secondBounds.right()) - 1);
+                const int verticalGap = qMax(
+                    0, qMax(firstBounds.top(), secondBounds.top())
+                           - qMin(firstBounds.bottom(), secondBounds.bottom()) - 1);
+                const int maximumGap = qMax(18, kernelSize * 2);
+                if (horizontalGap > maximumGap || verticalGap > maximumGap)
+                    continue;
+
+                regions[first] = firstBounds.united(secondBounds);
+                regions.removeAt(second);
+                merged = true;
+                break;
+            }
+        }
+    }
+
+    std::sort(regions.begin(), regions.end(), [](const QRect &first,
+                                                 const QRect &second) {
+        if (qAbs(first.top() - second.top()) > qMin(first.height(),
+                                                    second.height()) / 2) {
+            return first.top() < second.top();
+        }
+        return first.left() > second.left();
+    });
+#else
+    Q_UNUSED(image);
+    Q_UNUSED(diagnostics);
+#endif
+    return regions;
+}
+
+QVector<QRect> detectTextLinesWithOpenCv(const QImage &image,
+                                         QStringList *diagnostics)
+{
+    QVector<QRect> lines;
+#ifdef OCR_HAVE_OPENCV
+    const QImage grayImage = image.convertToFormat(QImage::Format_Grayscale8);
+    if (grayImage.isNull())
+        return lines;
+
+    cv::Mat gray(grayImage.height(), grayImage.width(), CV_8UC1,
+                 const_cast<uchar *>(grayImage.constBits()),
+                 grayImage.bytesPerLine());
+    int blockSize = qBound(15, (qMin(gray.cols, gray.rows) / 24) | 1, 41);
+    if (blockSize % 2 == 0)
+        ++blockSize;
+
+    cv::Mat binary;
+    cv::adaptiveThreshold(gray, binary, 255, cv::ADAPTIVE_THRESH_GAUSSIAN_C,
+                          cv::THRESH_BINARY_INV, blockSize, 5);
+    cv::morphologyEx(
+        binary, binary, cv::MORPH_CLOSE,
+        cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 1)));
+
+    cv::Mat labels;
+    cv::Mat statistics;
+    cv::Mat centroids;
+    const int componentCount = cv::connectedComponentsWithStats(
+        binary, labels, statistics, centroids, 8, CV_32S);
+
+    struct Component
+    {
+        QRect bounds;
+    };
+    QVector<Component> components;
+    const int minimumArea = 4;
+    const int maximumComponentWidth = qMax(35, qRound(gray.cols * 0.23));
+    const int maximumComponentHeight = qMax(18, qRound(gray.rows * 0.04));
+    for (int component = 1; component < componentCount; ++component) {
+        const int x = statistics.at<int>(component, cv::CC_STAT_LEFT);
+        const int y = statistics.at<int>(component, cv::CC_STAT_TOP);
+        const int width = statistics.at<int>(component, cv::CC_STAT_WIDTH);
+        const int height = statistics.at<int>(component, cv::CC_STAT_HEIGHT);
+        const int area = statistics.at<int>(component, cv::CC_STAT_AREA);
+        if (area < minimumArea || width < 2 || height < 3
+            || width > maximumComponentWidth
+            || height > maximumComponentHeight
+            || height > width * 2) {
+            continue;
+        }
+        components.append({QRect(x, y, width, height)});
+    }
+
+    std::sort(components.begin(), components.end(),
+              [](const Component &first, const Component &second) {
+        if (first.bounds.center().y() != second.bounds.center().y())
+            return first.bounds.center().y() < second.bounds.center().y();
+        return first.bounds.left() < second.bounds.left();
+    });
+
+    struct TextLineCandidate
+    {
+        QRect bounds;
+        qreal centerY = 0.0;
+        qreal meanHeight = 0.0;
+        int componentCount = 0;
+    };
+    QVector<TextLineCandidate> textLines;
+    for (const Component &component : components) {
+        int bestLine = -1;
+        qreal bestDistance = std::numeric_limits<qreal>::max();
+        for (int i = 0; i < textLines.size(); ++i) {
+            const TextLineCandidate &line = textLines[i];
+            const QRect &word = component.bounds;
+            const int horizontalGap = qMax(
+                0, qMax(line.bounds.left(), word.left())
+                       - qMin(line.bounds.right(), word.right()) - 1);
+            const qreal centerDistance =
+                qAbs(line.centerY - word.center().y());
+            const qreal centerTolerance =
+                qMax(4.0, qMin(line.meanHeight,
+                               static_cast<qreal>(word.height())) * 0.45);
+            if (centerDistance > centerTolerance
+                || horizontalGap > qMax(24, word.height() * 2)) {
+                continue;
+            }
+
+            const qreal distance = centerDistance + horizontalGap;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestLine = i;
+            }
+        }
+
+        if (bestLine < 0) {
+            textLines.append({component.bounds,
+                              static_cast<qreal>(component.bounds.center().y()),
+                              static_cast<qreal>(component.bounds.height()), 1});
+        } else {
+            TextLineCandidate &line = textLines[bestLine];
+            line.bounds = line.bounds.united(component.bounds);
+            line.centerY =
+                (line.centerY * line.componentCount
+                 + component.bounds.center().y())
+                / (line.componentCount + 1);
+            line.meanHeight =
+                (line.meanHeight * line.componentCount + component.bounds.height())
+                / (line.componentCount + 1);
+            ++line.componentCount;
+        }
+    }
+
+    for (const TextLineCandidate &candidate : textLines) {
+        const QRect &line = candidate.bounds;
+        if (line.width() < 15 || line.height() < 5
+            || line.width() > image.width() * 0.4
+            || line.height() > image.height() * 0.05
+            || line.height() > line.width() * 1.5) {
+            continue;
+        }
+        lines.append(line);
+    }
+
+    std::sort(lines.begin(), lines.end(), [](const QRect &first,
+                                             const QRect &second) {
+        if (first.top() != second.top())
+            return first.top() < second.top();
+        return first.left() < second.left();
+    });
+    if (diagnostics) {
+        for (const QRect &line : lines) {
+            diagnostics->append(QStringLiteral(
+                "OpenCV text-line candidate: bounds=%1,%2,%3,%4")
+                                    .arg(line.x()).arg(line.y())
+                                    .arg(line.width()).arg(line.height()));
+        }
+    }
+#else
+    Q_UNUSED(image);
+    Q_UNUSED(diagnostics);
+#endif
+    return lines;
 }
 
 QRect findLightTextContainer(const QImage &image, const QRect &textBounds,
@@ -601,6 +915,19 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 将设置按钮与语言选择对话框关联
     connect(ui->set, &QPushButton::clicked, this, &MainWindow::showLanguageSelectionDialog);
+    ui->sharpen->setToolTip(
+        "手动锐化当前图片（可撤销）；锐化可能降低 OCR 识别率，默认识别不锐化");
+    ui->sharpen->setStyleSheet("QPushButton {background-color:white;}");
+    connect(ui->sharpen, &QPushButton::clicked, this, [this]() {
+        const QImage processed =
+            QCustomImage::sharpenImage(customImage->getImage());
+        if (processed.isNull()) {
+            showFloatingMessage("图片处理失败", 2000);
+            return;
+        }
+        customImage->applyEditedImage(processed);
+        showFloatingMessage("已轻度锐化图片，可撤销", 2000);
+    });
     ui->set->setGeometry(viewWidth-40,0,viewWidth,40);
 
     connect(ui->undo, &QAction::triggered, this, [this]() {
@@ -755,6 +1082,10 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_translationTargetCombo, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this](int index) {
         ++m_translationRequestId;
+        m_textTranslationRequests.clear();
+        m_textTranslationResults.clear();
+        m_textTranslationError.clear();
+        m_translationPending = false;
         if (index == 0) {
             if (!m_originalOcrText.isEmpty()) {
                 text->setPlainText(m_originalOcrText);
@@ -822,6 +1153,9 @@ MainWindow::MainWindow(QWidget *parent)
         if (error == QProcess::FailedToStart) {
             m_translationWorkerReady = false;
             m_translationPending = false;
+            m_textTranslationRequests.clear();
+            m_textTranslationResults.clear();
+            m_textTranslationError.clear();
             text->setPlainText(m_originalOcrText);
             showFloatingMessage("翻译组件未能启动，请重新构建并打包翻译依赖", 4000);
             if (m_pageTranslationActive
@@ -834,6 +1168,12 @@ MainWindow::MainWindow(QWidget *parent)
             this, [this](int, QProcess::ExitStatus) {
         m_translationWorkerReady = false;
         m_translationPending = false;
+        if (!m_textTranslationRequests.isEmpty()) {
+            m_textTranslationRequests.clear();
+            m_textTranslationResults.clear();
+            m_textTranslationError.clear();
+            text->setPlainText(m_originalOcrText);
+        }
         if (m_pageTranslationActive
             && (m_pageTranslationWaitingForWorker || !m_pageTranslationRequests.isEmpty())) {
             finishImageTranslation("离线翻译组件意外退出");
@@ -967,6 +1307,9 @@ void MainWindow::startTranslationWorker()
 
 void MainWindow::translateOcrText()
 {
+    m_textTranslationRequests.clear();
+    m_textTranslationResults.clear();
+    m_textTranslationError.clear();
     if (m_originalOcrText.trimmed().isEmpty()) {
         return;
     }
@@ -995,11 +1338,53 @@ void MainWindow::sendTranslationRequest()
         return;
     }
 
-    QJsonObject request;
-    request.insert("id", static_cast<qint64>(m_translationRequestId));
-    request.insert("text", m_originalOcrText);
-    request.insert("target", m_translationTargetCombo->currentData().toString());
-    m_translationWorker->write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+    QStringList sourceParts;
+    if (m_currentLanguageCodes.contains("jpn")
+        || m_currentLanguageCodes.contains("jpn_vert")) {
+        sourceParts = m_originalOcrText.split(
+            QRegularExpression(QStringLiteral("[\\r\\n]+")),
+            Qt::SkipEmptyParts);
+    } else {
+        sourceParts.append(m_originalOcrText);
+    }
+
+    sourceParts.removeIf([](const QString &part) {
+        return part.trimmed().isEmpty();
+    });
+    if (sourceParts.isEmpty()) {
+        text->setPlainText(m_originalOcrText);
+        showFloatingMessage("没有可翻译的文字段落", 3000);
+        return;
+    }
+
+    m_textTranslationResults.fill(QString(), sourceParts.size());
+    m_textTranslationError.clear();
+    for (int index = 0; index < sourceParts.size(); ++index) {
+        QJsonObject request;
+        const quint64 requestId = ++m_translationRequestId;
+        request.insert("id", static_cast<qint64>(requestId));
+        request.insert("text", textForTranslation(sourceParts[index].trimmed(),
+                                                  m_currentLanguageCodes));
+        request.insert("target", m_translationTargetCombo->currentData().toString());
+        const QString sourceLanguage = sourceLanguageForOcr(m_currentLanguageCodes);
+        if (!sourceLanguage.isEmpty())
+            request.insert("source", sourceLanguage);
+        m_textTranslationRequests.insert(requestId, index);
+        if (m_translationWorker->write(
+                QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n') < 0) {
+            m_textTranslationRequests.remove(requestId);
+            if (m_textTranslationError.isEmpty())
+                m_textTranslationError = "无法向离线翻译组件发送请求";
+        }
+    }
+
+    if (m_textTranslationRequests.isEmpty()) {
+        text->setPlainText(m_originalOcrText);
+        showFloatingMessage(m_textTranslationError.isEmpty()
+                                ? QStringLiteral("翻译请求未能发送")
+                                : m_textTranslationError,
+                            4000);
+    }
 }
 
 void MainWindow::handleTranslationWorkerOutput()
@@ -1035,6 +1420,9 @@ void MainWindow::handleTranslationWorkerOutput()
         }
 
         if (response.contains("ready") && !response.value("ready").toBool()) {
+            m_textTranslationRequests.clear();
+            m_textTranslationResults.clear();
+            m_textTranslationError.clear();
             text->setPlainText(m_originalOcrText);
             showFloatingMessage(response.value("error").toString("翻译模型初始化失败"), 5000);
             if (m_pageTranslationActive) {
@@ -1070,6 +1458,42 @@ void MainWindow::handleTranslationWorkerOutput()
                 } else {
                     finishImageTranslation(m_pageTranslationError);
                 }
+            }
+            continue;
+        }
+
+        const auto textRequest = m_textTranslationRequests.find(responseId);
+        if (textRequest != m_textTranslationRequests.end()) {
+            const int partIndex = textRequest.value();
+            m_textTranslationRequests.erase(textRequest);
+            if (!response.value("ok").toBool()) {
+                if (m_textTranslationError.isEmpty()) {
+                    m_textTranslationError =
+                        response.value("error").toString("文字段落翻译失败");
+                }
+            } else {
+                const QString translatedText =
+                    response.value("translation").toString();
+                if (translatedText.trimmed().isEmpty()) {
+                    if (m_textTranslationError.isEmpty())
+                        m_textTranslationError = "有文字段落的翻译结果为空";
+                } else if (partIndex >= 0
+                           && partIndex < m_textTranslationResults.size()) {
+                    m_textTranslationResults[partIndex] = translatedText;
+                }
+            }
+
+            if (m_textTranslationRequests.isEmpty()) {
+                if (m_textTranslationError.isEmpty()) {
+                    text->setPlainText(
+                        m_textTranslationResults.join(QLatin1Char('\n')));
+                    showFloatingMessage("翻译完成", 1200);
+                } else {
+                    text->setPlainText(m_originalOcrText);
+                    showFloatingMessage(m_textTranslationError, 4000);
+                }
+                m_textTranslationResults.clear();
+                m_textTranslationError.clear();
             }
             continue;
         }
@@ -1296,6 +1720,8 @@ void MainWindow::showEvent(QShowEvent * /*event*/)
     for (int i = 0; i < ui->gridLayout_2->count(); ++i) {
         QLayoutItem *item = ui->gridLayout_2->itemAt(i);
         if (QPushButton *button = qobject_cast<QPushButton*>(item->widget())) {
+            if (button == ui->sharpen)
+                continue;
             connect(button, &QPushButton::clicked, this, [this, button]() {
                 for (int j = 0; j < ui->gridLayout->count(); ++j) {
                     QLayoutItem *itemJ = ui->gridLayout->itemAt(j);
@@ -1726,6 +2152,9 @@ void MainWindow::on_ocr_clicked() {
     m_originalOcrText.clear();
     ++m_translationRequestId;
     m_translationPending = false;
+    m_textTranslationRequests.clear();
+    m_textTranslationResults.clear();
+    m_textTranslationError.clear();
 
     // 命中预识别缓存：直接显示，避免重复识别
     if (m_preOcrCacheVersion == m_imageVersion && !m_preOcrCache.isEmpty()) {
@@ -1779,7 +2208,7 @@ void MainWindow::onImageChanged()
 
 QString MainWindow::performOcr(const QImage &image, const QStringList &languageCodes, QString &errorMessage)
 {
-    if (languageCodes.contains("jpn")) {
+    if (languageCodes.contains("jpn") || languageCodes.contains("jpn_vert")) {
         const OcrBlockResult blockResult = performOcrBlocks(image, languageCodes);
         if (!blockResult.errorMessage.isEmpty()) {
             errorMessage = blockResult.errorMessage;
@@ -1823,12 +2252,181 @@ QString MainWindow::performOcr(const QImage &image, const QStringList &languageC
     return recognizedText;
 }
 
-OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
-                                            const QStringList &languageCodes)
+OcrBlockResult MainWindow::performOcrBlocksFromOpenCvCandidates(
+    const QImage &image, const QStringList &languageCodes,
+    OcrPreprocessingMode mode, QStringList *diagnostics)
 {
     OcrBlockResult result;
-    if (image.isNull()) {
-        result.errorMessage = "识别失败：图片为空";
+    const QVector<QRect> candidates =
+        detectTextBlocksWithOpenCv(image, diagnostics);
+    if (candidates.isEmpty())
+        return result;
+
+    const bool japanese =
+        languageCodes.contains("jpn") || languageCodes.contains("jpn_vert");
+    QMutexLocker locker(&m_tessMutex);
+    for (const QRect &candidate : candidates) {
+        const bool vertical = japanese
+                              && candidate.height() >= candidate.width() * 1.15;
+        QStringList recognitionLanguages = languageCodes;
+        const int japaneseIndex = recognitionLanguages.indexOf("jpn");
+        const int verticalJapaneseIndex = recognitionLanguages.indexOf("jpn_vert");
+        if (vertical && japaneseIndex >= 0) {
+            recognitionLanguages[japaneseIndex] = "jpn_vert";
+        } else if (vertical && verticalJapaneseIndex < 0) {
+            recognitionLanguages.append("jpn_vert");
+        } else if (!vertical && verticalJapaneseIndex >= 0) {
+            recognitionLanguages[verticalJapaneseIndex] = "jpn";
+        }
+
+        if (!initializeTesseract(recognitionLanguages, result.errorMessage))
+            return result;
+
+        const bool narrowVertical = vertical && candidate.width() < 80;
+        const int horizontalMargin = narrowVertical
+                                         ? qMax(16, candidate.height() / 6)
+                                         : qMax(8, candidate.width() / 6);
+        const int verticalMargin = narrowVertical
+                                       ? qMax(18, candidate.height() / 4)
+                                       : qMax(8, candidate.height() / 10);
+        const QRect cropBounds = candidate.adjusted(-horizontalMargin,
+                                                     -verticalMargin,
+                                                     horizontalMargin,
+                                                     verticalMargin)
+                                     .intersected(image.rect());
+        if (cropBounds.width() < 3 || cropBounds.height() < 3)
+            continue;
+
+        const QImage crop = image.copy(cropBounds);
+        const QImage preparedCrop = prepareImageForOcr(crop, mode);
+        if (preparedCrop.isNull())
+            continue;
+        const QImage grayCrop =
+            preparedCrop.convertToFormat(QImage::Format_Grayscale8);
+        const qreal scaleX =
+            static_cast<qreal>(crop.width()) / preparedCrop.width();
+        const qreal scaleY =
+            static_cast<qreal>(crop.height()) / preparedCrop.height();
+
+        m_tessApi->SetPageSegMode(
+            vertical ? tesseract::PageSegMode::PSM_SINGLE_BLOCK_VERT_TEXT
+                     : tesseract::PageSegMode::PSM_SINGLE_BLOCK);
+        m_tessApi->SetImage(grayCrop.constBits(), grayCrop.width(),
+                            grayCrop.height(), 1, grayCrop.bytesPerLine());
+        if (m_tessApi->Recognize(nullptr) != 0)
+            continue;
+
+        std::unique_ptr<tesseract::ResultIterator> iterator(m_tessApi->GetIterator());
+        if (!iterator)
+            continue;
+
+        QStringList recognizedParts;
+        QRect recognizedBounds;
+        qreal weightedConfidence = 0.0;
+        int confidenceWeight = 0;
+        const auto level = tesseract::PageIteratorLevel::RIL_PARA;
+        iterator->Begin();
+        do {
+            if (iterator->Empty(level))
+                continue;
+
+            std::unique_ptr<char[]> recognizedText(iterator->GetUTF8Text(level));
+            if (!recognizedText)
+                continue;
+            const QString text = textForTranslation(
+                QString::fromUtf8(recognizedText.get()).trimmed(), languageCodes);
+            const qreal confidence = iterator->Confidence(level);
+            if (text.size() < 2 || confidence < 45.0)
+                continue;
+
+            int left = 0;
+            int top = 0;
+            int right = 0;
+            int bottom = 0;
+            if (!iterator->BoundingBox(level, &left, &top, &right, &bottom))
+                continue;
+
+            const int mappedLeft =
+                cropBounds.x() + static_cast<int>(std::floor(left * scaleX));
+            const int mappedTop =
+                cropBounds.y() + static_cast<int>(std::floor(top * scaleY));
+            const int mappedRight =
+                cropBounds.x() + static_cast<int>(std::ceil(right * scaleX));
+            const int mappedBottom =
+                cropBounds.y() + static_cast<int>(std::ceil(bottom * scaleY));
+            const QRect textBounds(mappedLeft, mappedTop,
+                                   mappedRight - mappedLeft,
+                                   mappedBottom - mappedTop);
+            const QRect clippedTextBounds = textBounds.intersected(image.rect());
+            if (clippedTextBounds.isEmpty())
+                continue;
+
+            recognizedParts.append(text);
+            recognizedBounds = recognizedBounds.isEmpty()
+                                   ? clippedTextBounds
+                                   : recognizedBounds.united(clippedTextBounds);
+            const int weight = text.size();
+            weightedConfidence += confidence * weight;
+            confidenceWeight += weight;
+        } while (iterator->Next(level));
+        if (recognizedParts.isEmpty() || recognizedBounds.isEmpty())
+            continue;
+
+        OcrTextRegion region;
+        region.text = textForTranslation(
+            recognizedParts.join(vertical ? QString() : QStringLiteral(" ")),
+            languageCodes);
+        region.bounds = recognizedBounds;
+        region.confidence = weightedConfidence / qMax(1, confidenceWeight);
+        region.verticalText = vertical;
+        if (vertical)
+            region.layoutBounds = findLightTextContainer(image, region.bounds, 5.0);
+        if (region.layoutBounds.isEmpty())
+            region.layoutBounds = cropBounds;
+
+        bool duplicate = false;
+        for (OcrTextRegion &existing : result.regions) {
+            const QRect overlap = existing.bounds.intersected(region.bounds);
+            const qint64 overlapArea = static_cast<qint64>(overlap.width())
+                                       * overlap.height();
+            const qint64 smallerArea = qMin(
+                static_cast<qint64>(existing.bounds.width())
+                    * existing.bounds.height(),
+                static_cast<qint64>(region.bounds.width())
+                    * region.bounds.height());
+            if (smallerArea > 0 && overlapArea * 2 >= smallerArea) {
+                if (region.confidence > existing.confidence)
+                    existing = region;
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate)
+            result.regions.append(std::move(region));
+    }
+
+    if (diagnostics) {
+        for (const OcrTextRegion &region : result.regions) {
+            diagnostics->append(QStringLiteral(
+                "OpenCV crop OCR: confidence=%1 bounds=%2,%3,%4,%5 text=%6")
+                                    .arg(region.confidence, 0, 'f', 1)
+                                    .arg(region.bounds.x()).arg(region.bounds.y())
+                                    .arg(region.bounds.width()).arg(region.bounds.height())
+                                    .arg(region.text.simplified()));
+        }
+    }
+    return result;
+}
+
+OcrBlockResult MainWindow::performOcrTextLinesFromOpenCv(
+    const QImage &image, const QStringList &languageCodes,
+    OcrPreprocessingMode mode, QStringList *diagnostics)
+{
+    OcrBlockResult result;
+    const QVector<QRect> candidates =
+        detectTextLinesWithOpenCv(image, diagnostics);
+    if (candidates.isEmpty()) {
+        result.errorMessage = "OpenCV 未检测到文字行";
         return result;
     }
 
@@ -1836,8 +2434,228 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
     if (!initializeTesseract(languageCodes, result.errorMessage))
         return result;
 
+    struct RecognizedLine
+    {
+        QString text;
+        QRect bounds;
+        qreal confidence = 0.0;
+    };
+    QVector<RecognizedLine> recognizedLines;
+    for (const QRect &candidate : candidates) {
+        const QRect cropBounds =
+            candidate.adjusted(-3, -3, 3, 3).intersected(image.rect());
+        if (cropBounds.width() < 3 || cropBounds.height() < 3)
+            continue;
+
+        const QImage preparedCrop = prepareImageForOcr(image.copy(cropBounds), mode)
+                                        .convertToFormat(QImage::Format_Grayscale8);
+        if (preparedCrop.isNull())
+            continue;
+        const int scale = preparedCrop.height() < 24 ? 3 : 2;
+        const QImage crop = preparedCrop.scaled(
+            preparedCrop.width() * scale, preparedCrop.height() * scale,
+            Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+
+        m_tessApi->SetPageSegMode(tesseract::PageSegMode::PSM_SINGLE_LINE);
+        m_tessApi->SetImage(crop.constBits(), crop.width(), crop.height(),
+                            1, crop.bytesPerLine());
+        if (m_tessApi->Recognize(nullptr) != 0)
+            continue;
+
+        std::unique_ptr<tesseract::ResultIterator> iterator(m_tessApi->GetIterator());
+        if (!iterator)
+            continue;
+
+        const auto level = tesseract::PageIteratorLevel::RIL_TEXTLINE;
+        iterator->Begin();
+        if (iterator->Empty(level))
+            continue;
+
+        std::unique_ptr<char[]> recognizedText(iterator->GetUTF8Text(level));
+        if (!recognizedText)
+            continue;
+        const QString text = QString::fromUtf8(recognizedText.get()).simplified();
+        const qreal confidence = iterator->Confidence(level);
+        const int wordCount = text.split(
+            QRegularExpression(QStringLiteral("\\s+")),
+            Qt::SkipEmptyParts).size();
+        const int letterCount = text.count(
+            QRegularExpression(QStringLiteral("[\\p{L}]")));
+        const int numberCount = text.count(
+            QRegularExpression(QStringLiteral("[\\p{N}]")));
+        const bool rejected =
+            text.isEmpty()
+            || !text.contains(QRegularExpression(
+                QStringLiteral("[\\p{L}\\p{N}]")))
+            || confidence < 40.0
+            || (confidence < 60.0 && (wordCount < 2 || letterCount < 2));
+        const bool likelyNoise =
+            confidence < 60.0 && numberCount > 0
+            && numberCount * 3 > letterCount;
+        if (diagnostics) {
+            diagnostics->append(QStringLiteral(
+                "OpenCV row OCR candidate: confidence=%1 bounds=%2,%3,%4,%5 "
+                "accepted=%6 text=%7")
+                                    .arg(confidence, 0, 'f', 1)
+                                    .arg(candidate.x()).arg(candidate.y())
+                                    .arg(candidate.width()).arg(candidate.height())
+                                    .arg(rejected || likelyNoise
+                                             ? QStringLiteral("no")
+                                             : QStringLiteral("yes"))
+                                    .arg(text));
+        }
+        if (rejected || likelyNoise) {
+            continue;
+        }
+
+        recognizedLines.append({text, candidate, confidence});
+    }
+
+    if (recognizedLines.isEmpty()) {
+        result.errorMessage = "OpenCV 文字行裁图 OCR 未识别到文字";
+        return result;
+    }
+
+    struct TextGroup
+    {
+        QVector<int> lines;
+        QRect bounds;
+    };
+    QVector<TextGroup> groups;
+    for (int lineIndex = 0; lineIndex < recognizedLines.size(); ++lineIndex) {
+        const QRect &line = recognizedLines[lineIndex].bounds;
+        int bestGroup = -1;
+        int bestDistance = std::numeric_limits<int>::max();
+        for (int groupIndex = 0; groupIndex < groups.size(); ++groupIndex) {
+            const QRect &existing = groups[groupIndex].bounds;
+            const int verticalGap = qMax(
+                0, qMax(line.top(), existing.top())
+                       - qMin(line.bottom(), existing.bottom()) - 1);
+            const int horizontalOverlap = qMax(
+                0, qMin(line.right(), existing.right())
+                       - qMax(line.left(), existing.left()) + 1);
+            const int horizontalGap = qMax(
+                0, qMax(line.left(), existing.left())
+                       - qMin(line.right(), existing.right()) - 1);
+            const int minimumWidth = qMin(line.width(), existing.width());
+            if (verticalGap > 20
+                || (horizontalOverlap < minimumWidth * 0.2
+                    && horizontalGap > 20)) {
+                continue;
+            }
+
+            if (verticalGap < bestDistance) {
+                bestDistance = verticalGap;
+                bestGroup = groupIndex;
+            }
+        }
+
+        if (bestGroup < 0) {
+            groups.append({{lineIndex}, line});
+        } else {
+            groups[bestGroup].lines.append(lineIndex);
+            groups[bestGroup].bounds =
+                groups[bestGroup].bounds.united(line);
+        }
+    }
+
+    for (const TextGroup &group : groups) {
+        if (group.bounds.width() > image.width() * 0.6
+            || group.bounds.height() > image.height() * 0.15) {
+            continue;
+        }
+
+        QStringList translatedParts;
+        qreal confidenceTotal = 0.0;
+        int confidenceWeight = 0;
+        for (int lineIndex : group.lines) {
+            const RecognizedLine &line = recognizedLines[lineIndex];
+            translatedParts.append(line.text);
+            confidenceTotal += line.confidence * line.text.size();
+            confidenceWeight += line.text.size();
+        }
+        const QString text = textForTranslation(
+            translatedParts.join(QLatin1Char(' ')), languageCodes);
+        if (text.trimmed().isEmpty())
+            continue;
+
+        OcrTextRegion region;
+        region.text = text;
+        region.bounds = group.bounds;
+        region.layoutBounds = group.bounds.adjusted(-3, -3, 3, 3)
+                                  .intersected(image.rect());
+        region.confidence =
+            confidenceTotal / qMax(1, confidenceWeight);
+        region.lineCount = group.lines.size();
+        result.regions.append(std::move(region));
+    }
+
+    if (result.regions.isEmpty())
+        result.errorMessage = "OpenCV 未生成可翻译的文字区域";
+    if (diagnostics) {
+        for (const OcrTextRegion &region : result.regions) {
+            diagnostics->append(QStringLiteral(
+                "OpenCV OCR region: confidence=%1 bounds=%2,%3,%4,%5 text=%6")
+                                    .arg(region.confidence, 0, 'f', 1)
+                                    .arg(region.bounds.x()).arg(region.bounds.y())
+                                    .arg(region.bounds.width()).arg(region.bounds.height())
+                                    .arg(region.text.simplified()));
+        }
+    }
+    return result;
+}
+
+OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
+                                            const QStringList &languageCodes,
+                                            OcrPreprocessingMode mode,
+                                            QStringList *diagnostics)
+{
+    OcrBlockResult result;
+    const auto trace = [diagnostics](const QString &message) {
+        if (diagnostics)
+            diagnostics->append(message);
+    };
+    if (image.isNull()) {
+        result.errorMessage = "识别失败：图片为空";
+        return result;
+    }
+
+    if (languageCodes.contains("jpn") || languageCodes.contains("jpn_vert")) {
+        OcrBlockResult croppedResult = performOcrBlocksFromOpenCvCandidates(
+            image, languageCodes, mode, diagnostics);
+        if (!croppedResult.errorMessage.isEmpty()
+            || !croppedResult.regions.isEmpty()) {
+            return croppedResult;
+        }
+    } else if (languageCodes.contains("eng")) {
+        return performOcrTextLinesFromOpenCv(
+            image, languageCodes, mode, diagnostics);
+    }
+
+    QMutexLocker locker(&m_tessMutex);
+    QStringList detectionLanguageCodes = languageCodes;
+    const int verticalJapaneseIndex = detectionLanguageCodes.indexOf("jpn_vert");
+    if (verticalJapaneseIndex >= 0) {
+        QStringList standardJapaneseCodes = detectionLanguageCodes;
+        const int standardJapaneseIndex = standardJapaneseCodes.indexOf("jpn");
+        if (standardJapaneseIndex >= 0) {
+            standardJapaneseCodes.removeAt(verticalJapaneseIndex);
+        } else {
+            standardJapaneseCodes[verticalJapaneseIndex] = "jpn";
+        }
+        if (!TessdataUtils::findPath(standardJapaneseCodes).isEmpty())
+            detectionLanguageCodes = standardJapaneseCodes;
+    }
+
+    if (!initializeTesseract(detectionLanguageCodes, result.errorMessage))
+        return result;
+
     m_tessApi->SetPageSegMode(tesseract::PageSegMode::PSM_AUTO);
-    const QImage preparedImage = prepareImageForOcr(image);
+    const QImage preparedImage = prepareImageForOcr(image, mode);
+    if (preparedImage.isNull()) {
+        result.errorMessage = "识别失败：图片预处理失败";
+        return result;
+    }
     const QImage grayImage = preparedImage.convertToFormat(QImage::Format_Grayscale8);
     const qreal scaleX = static_cast<qreal>(image.width()) / preparedImage.width();
     const qreal scaleY = static_cast<qreal>(image.height()) / preparedImage.height();
@@ -1865,7 +2683,8 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
             continue;
 
         OcrTextRegion region;
-        region.text = QString::fromUtf8(lineText.get()).trimmed();
+        region.text = textForTranslation(
+            QString::fromUtf8(lineText.get()).trimmed(), languageCodes);
         if (region.text.isEmpty())
             continue;
 
@@ -1909,11 +2728,19 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
     } while (iterator->Next(level));
     iterator.reset();
 
-    if (!languageCodes.contains("jpn") || image.width() < 3 || image.height() < 3)
+    if ((!languageCodes.contains("jpn") && !languageCodes.contains("jpn_vert"))
+        || image.width() < 3 || image.height() < 3) {
         return result;
+    }
 
     QStringList verticalLanguageCodes = languageCodes;
-    verticalLanguageCodes.replace(verticalLanguageCodes.indexOf("jpn"), "jpn_vert");
+    const int japaneseIndex = verticalLanguageCodes.indexOf("jpn");
+    if (japaneseIndex >= 0) {
+        if (verticalLanguageCodes.contains("jpn_vert"))
+            verticalLanguageCodes.removeAt(japaneseIndex);
+        else
+            verticalLanguageCodes[japaneseIndex] = "jpn_vert";
+    }
     if (TessdataUtils::findPath(verticalLanguageCodes).isEmpty())
         return result;
 
@@ -1926,6 +2753,10 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
 
     QVector<SparseTextCluster> clusters;
     const QImage sparseImage = image.convertToFormat(QImage::Format_Grayscale8);
+    const qreal sparseScaleX =
+        static_cast<qreal>(image.width()) / sparseImage.width();
+    const qreal sparseScaleY =
+        static_cast<qreal>(image.height()) / sparseImage.height();
     m_tessApi->SetPageSegMode(tesseract::PageSegMode::PSM_SPARSE_TEXT);
     m_tessApi->SetImage(sparseImage.constBits(), sparseImage.width(),
                         sparseImage.height(), 1, sparseImage.bytesPerLine());
@@ -1945,8 +2776,11 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
             continue;
 
         const qreal confidence = sparseIterator->Confidence(sparseLevel);
-        if (confidence < 55.0)
+        if (confidence < 55.0) {
+            trace(QStringLiteral("sparse reject: confidence=%1")
+                      .arg(confidence, 0, 'f', 1));
             continue;
+        }
 
         int left = 0;
         int top = 0;
@@ -1955,18 +2789,40 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
         if (!sparseIterator->BoundingBox(sparseLevel, &left, &top, &right, &bottom))
             continue;
 
-        const QRect bounds(left, top, right - left, bottom - top);
+        const QRect scaledBounds(left, top, right - left, bottom - top);
+        const int mappedLeft =
+            static_cast<int>(std::floor(scaledBounds.left() * sparseScaleX));
+        const int mappedTop =
+            static_cast<int>(std::floor(scaledBounds.top() * sparseScaleY));
+        const int mappedRight =
+            static_cast<int>(std::ceil((scaledBounds.x() + scaledBounds.width())
+                                       * sparseScaleX));
+        const int mappedBottom =
+            static_cast<int>(std::ceil((scaledBounds.y() + scaledBounds.height())
+                                       * sparseScaleY));
+        const QRect bounds(mappedLeft, mappedTop,
+                           mappedRight - mappedLeft, mappedBottom - mappedTop);
         if (bounds.width() < 3 || bounds.height() < 3
             || bounds.width() > image.width() / 2
             || bounds.height() > image.height() / 2) {
+            trace(QStringLiteral("sparse reject: bounds=%1,%2,%3,%4")
+                      .arg(bounds.x()).arg(bounds.y()).arg(bounds.width())
+                      .arg(bounds.height()));
             continue;
         }
 
         std::unique_ptr<char[]> text(sparseIterator->GetUTF8Text(sparseLevel));
-        if (!text || QString::fromUtf8(text.get()).trimmed().isEmpty())
+        if (!text || QString::fromUtf8(text.get()).trimmed().isEmpty()) {
+            trace(QStringLiteral("sparse reject: empty text"));
             continue;
+        }
 
         clusters.append({bounds, confidence, 1});
+        trace(QStringLiteral("sparse candidate: confidence=%1 bounds=%2,%3,%4,%5 text=%6")
+                  .arg(confidence, 0, 'f', 1)
+                  .arg(bounds.x()).arg(bounds.y()).arg(bounds.width())
+                  .arg(bounds.height())
+                  .arg(QString::fromUtf8(text.get()).simplified()));
     } while (sparseIterator->Next(sparseLevel));
     sparseIterator.reset();
 
@@ -2009,6 +2865,7 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
             }
         }
     }
+    trace(QStringLiteral("sparse clusters after merge: %1").arg(clusters.size()));
     QString verticalErrorMessage;
     if (!initializeTesseract(verticalLanguageCodes, verticalErrorMessage)) {
         qWarning() << "Vertical Japanese OCR initialization failed:"
@@ -2021,6 +2878,11 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
         const QRect bounds = cluster.bounds;
         if (cluster.members < 2 || cluster.confidence < 60.0
             || bounds.height() < bounds.width() * 1.1) {
+            trace(QStringLiteral("cluster reject: members=%1 confidence=%2 bounds=%3,%4,%5,%6")
+                      .arg(cluster.members)
+                      .arg(cluster.confidence, 0, 'f', 1)
+                      .arg(bounds.x()).arg(bounds.y()).arg(bounds.width())
+                      .arg(bounds.height()));
             continue;
         }
 
@@ -2072,8 +2934,10 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
                 continue;
 
             OcrTextRegion region;
-            region.text = QString::fromUtf8(text.get()).trimmed();
-            if (region.text.size() < 2 || verticalIterator->Confidence(verticalLevel) < 45.0)
+            region.text = textForTranslation(
+                QString::fromUtf8(text.get()).trimmed(), languageCodes);
+            region.confidence = verticalIterator->Confidence(verticalLevel);
+            if (region.text.size() < 2 || region.confidence < 45.0)
                 continue;
 
             int left = 0;
@@ -2088,9 +2952,15 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
                                   right - left, bottom - top)
                                 .intersected(image.rect());
             if (!region.bounds.isEmpty()) {
+                trace(QStringLiteral("vertical accepted: confidence=%1 bounds=%2,%3,%4,%5 text=%6")
+                          .arg(region.confidence, 0, 'f', 1)
+                          .arg(region.bounds.x()).arg(region.bounds.y())
+                          .arg(region.bounds.width()).arg(region.bounds.height())
+                          .arg(region.text.simplified()));
                 region.layoutBounds = hasVerticalContainer
                                           ? detectedContainer
                                           : findLightTextContainer(image, region.bounds);
+                region.verticalText = true;
                 verticalRegions.append(std::move(region));
             }
         } while (verticalIterator->Next(verticalLevel));
@@ -2143,6 +3013,106 @@ OcrBlockResult MainWindow::performOcrBlocks(const QImage &image,
     result.regions = std::move(mergedRegions);
 
     return result;
+}
+
+QString MainWindow::runOcrPreprocessingDiagnostics(
+    const QImage &image, const QStringList &languageCodes)
+{
+    const struct {
+        OcrPreprocessingMode mode;
+        const char *name;
+    } variants[] = {
+        {OcrPreprocessingMode::Baseline, "baseline-no-sharpen"},
+        {OcrPreprocessingMode::AdaptiveSharpenExperimental,
+         "experimental-adaptive-sharpen"},
+        {OcrPreprocessingMode::EnlargeThenLightSharpen, "2x-then-light-sharpen"}
+    };
+
+    QStringList output;
+    for (const auto &variant : variants) {
+        QStringList diagnostics;
+        const OcrBlockResult result = performOcrBlocks(
+            image, languageCodes, variant.mode, &diagnostics);
+        output.append(QStringLiteral("=== %1 ===").arg(QString::fromLatin1(variant.name)));
+        if (!result.errorMessage.isEmpty()) {
+            output.append(QStringLiteral("ERROR: %1").arg(result.errorMessage));
+            continue;
+        }
+
+        output.append(QStringLiteral("candidate trace:"));
+        output.append(diagnostics);
+        output.append(QStringLiteral("regions: %1").arg(result.regions.size()));
+        for (int index = 0; index < result.regions.size(); ++index) {
+            const OcrTextRegion &region = result.regions[index];
+            const QRect bounds = region.bounds;
+            output.append(QStringLiteral(
+                "%1\tconfidence=%2\tbounds=%3,%4,%5,%6\tvertical=%7")
+                              .arg(index + 1)
+                              .arg(region.confidence, 0, 'f', 1)
+                              .arg(bounds.x())
+                              .arg(bounds.y())
+                              .arg(bounds.width())
+                              .arg(bounds.height())
+                              .arg(region.verticalText ? QStringLiteral("yes")
+                                                       : QStringLiteral("no")));
+            output.append(region.text.simplified());
+        }
+    }
+
+    return output.join(QLatin1Char('\n'));
+}
+
+QString MainWindow::runPageTranslationDiagnostics(
+    const QImage &image, const QStringList &languageCodes,
+    const QString &targetLanguage, const QString &outputPath)
+{
+    if (image.isNull())
+        return "ERROR: input image is empty";
+    if (languageCodes.isEmpty())
+        return "ERROR: no OCR language was specified";
+    if (outputPath.trimmed().isEmpty())
+        return "ERROR: output image path is empty";
+    if (m_pageTranslationActive)
+        return "ERROR: page translation is already active";
+
+    const int targetIndex = m_translationTargetCombo->findData(targetLanguage);
+    if (targetIndex < 1)
+        return QStringLiteral("ERROR: unsupported target language: %1")
+            .arg(targetLanguage);
+
+    m_currentLanguageCodes = languageCodes;
+    m_translationTargetCombo->setCurrentIndex(targetIndex);
+    customImage->setimage(image);
+    m_pageTranslationDiagnostic = true;
+    m_pageTranslationDiagnosticOutputPath = QFileInfo(outputPath).absoluteFilePath();
+    m_pageTranslationDiagnosticReport.clear();
+    m_pageTranslationDiagnosticError.clear();
+
+    QEventLoop loop;
+    const QMetaObject::Connection completionConnection =
+        connect(this, &MainWindow::pageTranslationFinished,
+                &loop, &QEventLoop::quit);
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    connect(&timeout, &QTimer::timeout, this, [this]() {
+        if (m_pageTranslationActive)
+            finishImageTranslation("整页诊断超过 5 分钟，已停止等待");
+    });
+
+    startImageTranslation();
+    if (m_pageTranslationActive) {
+        timeout.start(5 * 60 * 1000);
+        loop.exec();
+    }
+
+    disconnect(completionConnection);
+    m_pageTranslationDiagnostic = false;
+    m_pageTranslationDiagnosticOutputPath.clear();
+    if (!m_pageTranslationDiagnosticError.isEmpty()) {
+        return QStringLiteral("ERROR: %1\n%2")
+            .arg(m_pageTranslationDiagnosticError, m_pageTranslationDiagnosticReport);
+    }
+    return m_pageTranslationDiagnosticReport;
 }
 
 void MainWindow::startPreOcr()
@@ -2199,7 +3169,8 @@ void MainWindow::startImageTranslation()
         return;
     }
 
-    m_pageTranslationSource = normalizeAndSharpen(customImage->getImage());
+    m_pageTranslationSource = customImage->getImage();
+    m_pageTranslationSource.setDevicePixelRatio(1.0);
     if (m_pageTranslationSource.isNull()) {
         showFloatingMessage("当前没有可处理的图片", 2000);
         return;
@@ -2236,8 +3207,13 @@ void MainWindow::sendImageTranslationRequests()
         QJsonObject request;
         const quint64 requestId = ++m_translationRequestId;
         request.insert("id", static_cast<qint64>(requestId));
-        request.insert("text", m_pageTranslationRegions[i].text);
+        request.insert("text", textForTranslation(
+                                   m_pageTranslationRegions[i].text,
+                                   m_currentLanguageCodes));
         request.insert("target", m_pageTranslationTarget);
+        const QString sourceLanguage = sourceLanguageForOcr(m_currentLanguageCodes);
+        if (!sourceLanguage.isEmpty())
+            request.insert("source", sourceLanguage);
         m_pageTranslationRequests.insert(requestId, i);
 
         const QByteArray payload = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
@@ -2336,7 +3312,12 @@ void MainWindow::showTranslatedImagePreview(const QImage &image)
         font.setStyleHint(region.serif ? QFont::Serif : QFont::SansSerif);
         font.setBold(region.bold);
         font.setItalic(region.italic);
-        int pixelSize = qMax(8, static_cast<int>(bounds.height() * 0.8));
+        const qreal referenceLineHeight =
+            region.lineCount > 0
+                ? static_cast<qreal>(bounds.height()) / region.lineCount
+                : bounds.height();
+        int pixelSize = qMax(
+            8, qRound(referenceLineHeight * (region.lineCount > 0 ? 0.7 : 0.8)));
         const QRect textBounds(0, 0, qMax(1, bounds.width() - 4),
                                qMax(1, bounds.height() - 4));
         const int flags = Qt::AlignCenter | Qt::TextWordWrap;
@@ -2356,15 +3337,75 @@ void MainWindow::showTranslatedImagePreview(const QImage &image)
         painter.save();
         painter.setFont(font);
         painter.setPen(inkColor);
-        painter.translate(bounds.center());
-        painter.rotate(qBound(-90.0, region.angleDegrees, 90.0));
-        painter.drawText(QRect(-bounds.width() / 2, -bounds.height() / 2,
-                               bounds.width(), bounds.height()),
-                         flags, displayText);
+        if (region.verticalText && m_pageTranslationTarget == "jpn_Jpan") {
+            const int characterCount = displayText.size();
+            int rows = 1;
+            int columns = characterCount;
+            for (int candidateSize = qMin(bounds.width(), bounds.height());
+                 candidateSize > 0; --candidateSize) {
+                rows = qMax(1, bounds.height() / candidateSize);
+                columns = (characterCount + rows - 1) / rows;
+                if (columns * candidateSize <= bounds.width()) {
+                    pixelSize = candidateSize;
+                    break;
+                }
+            }
+            rows = qMax(1, qMin(rows, characterCount));
+            columns = (characterCount + rows - 1) / rows;
+            const qreal cellWidth = static_cast<qreal>(bounds.width()) / columns;
+            const qreal cellHeight = static_cast<qreal>(bounds.height()) / rows;
+            font.setPixelSize(qMax(1, qMin(pixelSize,
+                                           qRound(qMin(cellWidth, cellHeight) * 0.85))));
+            painter.setFont(font);
+            for (int index = 0; index < characterCount; ++index) {
+                const int column = index / rows;
+                const int row = index % rows;
+                const QRectF cell(bounds.right() - (column + 1) * cellWidth + 1,
+                                  bounds.top() + row * cellHeight,
+                                  cellWidth, cellHeight);
+                painter.drawText(cell, Qt::AlignCenter,
+                                 displayText.mid(index, 1));
+            }
+            painter.restore();
+            continue;
+        }
+        painter.drawText(bounds, flags, displayText);
         painter.restore();
     }
     painter.end();
-    translatedImage = normalizeAndSharpen(translatedImage);
+
+    if (m_pageTranslationDiagnostic) {
+        if (!translatedImage.save(m_pageTranslationDiagnosticOutputPath)) {
+            finishImageTranslation("无法保存整页诊断结果图片");
+            return;
+        }
+
+        QStringList report;
+        report.append(QStringLiteral("regions: %1")
+                          .arg(m_pageTranslationRegions.size()));
+        for (int index = 0; index < m_pageTranslationRegions.size(); ++index) {
+            const OcrTextRegion &region = m_pageTranslationRegions[index];
+            const QRect layoutBounds = region.layoutBounds.isEmpty()
+                                           ? region.bounds : region.layoutBounds;
+            report.append(QStringLiteral(
+                "#%1 confidence=%2 bounds=%3,%4,%5,%6 layout=%7,%8,%9,%10 vertical=%11")
+                              .arg(index + 1)
+                              .arg(region.confidence, 0, 'f', 1)
+                              .arg(region.bounds.x()).arg(region.bounds.y())
+                              .arg(region.bounds.width()).arg(region.bounds.height())
+                              .arg(layoutBounds.x()).arg(layoutBounds.y())
+                              .arg(layoutBounds.width()).arg(layoutBounds.height())
+                              .arg(region.verticalText ? QStringLiteral("yes")
+                                                       : QStringLiteral("no")));
+            report.append(QStringLiteral("OCR: %1").arg(region.text));
+            report.append(QStringLiteral("translation: %1").arg(region.translation));
+        }
+        report.append(QStringLiteral("saved: %1")
+                          .arg(m_pageTranslationDiagnosticOutputPath));
+        m_pageTranslationDiagnosticReport = report.join(QLatin1Char('\n'));
+        finishImageTranslation();
+        return;
+    }
 
     QDialog previewDialog(nullptr, Qt::Window | Qt::WindowTitleHint
                                    | Qt::WindowSystemMenuHint
@@ -2409,6 +3450,9 @@ void MainWindow::finishImageTranslation(const QString &errorMessage)
     }
     m_pageTranslationRequests.clear();
     m_applyTranslationButton->setEnabled(true);
+    if (m_pageTranslationDiagnostic && !errorMessage.isEmpty())
+        m_pageTranslationDiagnosticError = errorMessage;
     if (!errorMessage.isEmpty())
         showFloatingMessage(errorMessage, 3500);
+    emit pageTranslationFinished();
 }

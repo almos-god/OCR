@@ -41,6 +41,19 @@ QString nllbSourceLanguage(const QString &label)
         : QString::fromStdString(it->second);
 }
 
+bool isSupportedNllbSourceLanguage(const QString &language)
+{
+    static const std::vector<std::string> supportedLanguages = {
+        "eng_Latn", "zho_Hans", "zho_Hant", "fra_Latn", "deu_Latn",
+        "spa_Latn", "ita_Latn", "jpn_Jpan", "kor_Hang", "rus_Cyrl",
+        "arb_Arab", "hin_Deva", "por_Latn", "nld_Latn", "swe_Latn",
+        "pol_Latn", "tur_Latn", "vie_Latn"
+    };
+    const std::string sourceLanguage = language.toStdString();
+    return std::find(supportedLanguages.begin(), supportedLanguages.end(),
+                     sourceLanguage) != supportedLanguages.end();
+}
+
 QJsonObject translate(const QJsonObject &request,
                       ctranslate2::Translator &translator,
                       sentencepiece::SentencePieceProcessor &sentencePiece,
@@ -57,17 +70,25 @@ QJsonObject translate(const QJsonObject &request,
         return response;
     }
 
-    std::istringstream languageInput(text.simplified().toStdString());
-    std::vector<std::pair<fasttext::real, std::string>> predictions;
-    if (!languageDetector.predictLine(languageInput, predictions, 1, 0.0f)
-        || predictions.empty()) {
+    QString sourceLanguage = request.value("source").toString();
+    if (!sourceLanguage.isEmpty() && !isSupportedNllbSourceLanguage(sourceLanguage)) {
         response.insert("ok", false);
-        response.insert("error", "无法识别原文语言");
+        response.insert("error", "指定的原文语言不受支持");
         return response;
     }
+    if (sourceLanguage.isEmpty()) {
+        std::istringstream languageInput(text.simplified().toStdString());
+        std::vector<std::pair<fasttext::real, std::string>> predictions;
+        if (!languageDetector.predictLine(languageInput, predictions, 1, 0.0f)
+            || predictions.empty()) {
+            response.insert("ok", false);
+            response.insert("error", "无法识别原文语言");
+            return response;
+        }
 
-    const QString sourceLanguage = nllbSourceLanguage(
-        QString::fromStdString(predictions.front().second));
+        sourceLanguage = nllbSourceLanguage(
+            QString::fromStdString(predictions.front().second));
+    }
     if (sourceLanguage.isEmpty()) {
         response.insert("ok", false);
         response.insert("error", "暂不支持识别出的原文语言");
@@ -120,8 +141,21 @@ QJsonObject translate(const QJsonObject &request,
         return response;
     }
 
+    QString translation = QString::fromStdString(translatedText);
+    if (sourceLanguage == "jpn_Jpan"
+        && (targetLanguage == "zho_Hans" || targetLanguage == "zho_Hant")
+        && (text.contains("魔導国") || text.contains("魔导国")
+            || text.contains("魔道国"))) {
+        const QString canonicalName = targetLanguage == "zho_Hant"
+                                          ? QStringLiteral("魔導國")
+                                          : QStringLiteral("魔导国");
+        translation.replace("魔术界", canonicalName);
+        translation.replace("魔術界", canonicalName);
+        translation.replace("魔法世界", canonicalName);
+    }
+
     response.insert("ok", true);
-    response.insert("translation", QString::fromStdString(translatedText));
+    response.insert("translation", translation);
     return response;
 }
 

@@ -44,15 +44,24 @@ struct OcrTextRegion
     QString translation;
     qreal angleDegrees = 0.0;
     float confidence = 0.0f;
+    int lineCount = 0;
     bool bold = false;
     bool italic = false;
     bool serif = false;
+    bool verticalText = false;
 };
 
 struct OcrBlockResult
 {
     QVector<OcrTextRegion> regions;
     QString errorMessage;
+};
+
+enum class OcrPreprocessingMode
+{
+    Baseline,
+    AdaptiveSharpenExperimental,
+    EnlargeThenLightSharpen
 };
 
 class MainWindow : public QMainWindow
@@ -63,6 +72,12 @@ public:
     MainWindow(QWidget *parent = nullptr);
     ~MainWindow();
     void showFloatingMessage(const QString &message, int timeout);
+    QString runOcrPreprocessingDiagnostics(const QImage &image,
+                                          const QStringList &languageCodes);
+    QString runPageTranslationDiagnostics(const QImage &image,
+                                          const QStringList &languageCodes,
+                                          const QString &targetLanguage,
+                                          const QString &outputPath);
     // 在头文件中声明槽函数
 public slots:
     void updateGraphicsViewColor(QRadioButton* radioButton1, QRadioButton* radioButton2);
@@ -75,6 +90,9 @@ public slots:
     void exitApp();
     void showBoundary();
     void hideBoundary();
+
+signals:
+    void pageTranslationFinished();
 
 protected:
     void resizeEvent(QResizeEvent *event);
@@ -90,7 +108,16 @@ private:
     void contextMenuEvent(QContextMenuEvent *event);
     bool initializeTesseract(const QStringList &languageCodes, QString &errorMessage);
     QString performOcr(const QImage &image, const QStringList &languageCodes, QString &errorMessage);
-    OcrBlockResult performOcrBlocks(const QImage &image, const QStringList &languageCodes);
+    OcrBlockResult performOcrBlocks(
+        const QImage &image, const QStringList &languageCodes,
+        OcrPreprocessingMode mode = OcrPreprocessingMode::Baseline,
+        QStringList *diagnostics = nullptr);
+    OcrBlockResult performOcrBlocksFromOpenCvCandidates(
+        const QImage &image, const QStringList &languageCodes,
+        OcrPreprocessingMode mode, QStringList *diagnostics);
+    OcrBlockResult performOcrTextLinesFromOpenCv(
+        const QImage &image, const QStringList &languageCodes,
+        OcrPreprocessingMode mode, QStringList *diagnostics);
     void startPreOcr();
     void applyOcrResult(const QString &recognizedText);
     void sendImageTranslationRequests();
@@ -134,6 +161,9 @@ private:
     QByteArray m_translationOutputBuffer;
     QString m_originalOcrText;
     quint64 m_translationRequestId = 0;
+    QHash<quint64, int> m_textTranslationRequests;
+    QStringList m_textTranslationResults;
+    QString m_textTranslationError;
     bool m_translationWorkerReady = false;
     bool m_translationPending = false;
     
@@ -154,6 +184,10 @@ private:
     quint64 m_pageTranslationImageVersion = 0;
     bool m_pageTranslationActive = false;
     bool m_pageTranslationWaitingForWorker = false;
+    bool m_pageTranslationDiagnostic = false;
+    QString m_pageTranslationDiagnosticOutputPath;
+    QString m_pageTranslationDiagnosticReport;
+    QString m_pageTranslationDiagnosticError;
     bool m_ocrPanelOpen = false;
 
     // Tesseract API 实例（作为成员变量，避免重复创建和销毁）

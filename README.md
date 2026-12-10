@@ -10,10 +10,14 @@ DrawingPadPro是一个功能丰富的图像处理与OCR识别工具，基于Qt�
 - **延迟截图**：支持三种延迟时间，避免干扰当前窗口操作。
 
 ## 2. 图像转文字功能（OCR）
+- **预处理诊断**：运行 `drawing --ocr-diagnostic <图片路径> [语言代码 ...]`，英语路径先用 OpenCV 检测文字行并对行裁图执行 OCR，日语路径先检测候选文字块；可比较不锐化基线和两种实验锐化，并输出候选框、区域坐标、置信度和识别文本。自动预处理默认不锐化；手动锐化会改变当前源图，可能降低 OCR 识别率。未指定语言时默认使用 `jpn_vert`。
+- **整页翻译诊断**：运行 `drawing --page-translation-diagnostic <输入图片> <输出图片> [OCR语言] [目标语言]`，执行 OCR、离线翻译、背景修复和文字回贴，并输出每个区域的原文、译文与坐标；默认使用 `jpn_vert` 识别并翻译为简体中文。
+- **分阶段回贴**：OCR 先生成包含原文和坐标的区域列表；上方文字翻译按 OCR 段落分别请求并按原顺序回拼，整页翻译则按请求 ID 写回对应区域。单一 OCR 语言会作为翻译源语言提示，避免短文本语言检测失败。背景修复和文字绘制只消费已翻译区域列表，不会再次执行 OCR。识别区域缺失时，原图文字也不会被遮掉；任一区域翻译失败时不会提交部分回贴结果。
+- **英语文字区域流程**：OpenCV 先定位文字行，Tesseract 只识别行裁图；相邻行按坐标合并为文本区域，翻译和回贴复用这些区域，不再对英文整页做 Tesseract 自动分段。
 - **引擎支持**：基于 Tesseract OCR 文本识别引擎，通过 Qt 调用实现。
 - **跨平台依赖**：程序直接使用 Tesseract API 识别图像。OpenCV 4 为可选依赖：Linux/macOS/FreeBSD 通过 `pkg-config` 检测到 `opencv4` 时用于清晰度检测、锐化和 OCR 输入放大；未安装时使用 Qt 图像处理回退。Windows 使用项目提供的 Tesseract DLL；Linux/macOS 使用本机安装的 Tesseract 开发库。FreeBSD 15 amd64 可用 `scripts/build-freebsd.sh` 自动从 FreeBSD 包仓库获取运行库，并将运行所需的库和 Qt 插件放入构建输出目录。
 - **语言数据**：启动时扫描程序目录和项目目录下的 `tessdata` 文件夹，只列出可用的 `.traineddata` 模型。构建时将 `bin/tessdata` 与项目 `tessdata` 中的有效模型复制到程序旁；Git LFS 指针文件会被忽略。模型采用 Apache License 2.0。
-- **日漫竖排识别**：日语识别会用稀疏文字区域补充整页检测，并在 `jpn_vert.traineddata` 可用时对候选区域进行垂直文字复识别；模型不可用时回退到常规日语 OCR。
+- **日漫竖排识别**：语言列表中的 `日语（竖排）` 使用 `jpn_vert.traineddata`，先以 OpenCV 的局部阈值与连通区域合并生成候选框，再将裁图交给 `jpn_vert.traineddata` 识别；候选为空或识别失败时保留 Tesseract 页面级回退。回贴方向按目标语言排版，中文等横排语言不会继承 OCR 的倾斜角度。选择普通日语时也会自动尝试竖排复识别。
 - **识别速度**：同一语言组合复用已初始化的 Tesseract 引擎，并使用不做自动方向检测的页面分割模式；Unix 构建产物请用 `run-drawing.sh` 启动，默认限制 OCR 为单线程以避免 OpenMP 过度并行。识别旋转文字时请先旋正图像。
 - **Debian/Ubuntu 依赖安装**：`sudo apt install pkg-config libtesseract-dev`。项目使用仓库中已有的语言模型，不需要为模型额外安装 `tesseract-ocr` 语言包。Linux 构建时会自动下载并打包 Qt SVG 运行库和图标插件；Windows 发布时请使用 `windeployqt` 部署 Qt SVG 图像格式和图标引擎插件，以确保 SVG 按钮图标可显示。
 - **FreeBSD 构建**：在 FreeBSD 15 amd64 上安装 C++ 编译器、Qt 6 开发工具、`pkg` 和 `pkg-config` 后运行 `scripts/build-freebsd.sh`。首次构建会从系统配置的 FreeBSD 包仓库下载依赖到项目 `bin/freebsd/15/amd64`，并在 `build/freebsd-15-amd64` 生成包含运行库、Qt 插件和 OCR 模型的输出。最终运行机器无需单独安装 Tesseract 或语言模型；从源码构建仍需要编译器和 Qt 开发工具。
@@ -40,6 +44,7 @@ DrawingPadPro是一个功能丰富的图像处理与OCR识别工具，基于Qt�
 - **绘图模式**：
   - 基础绘图模式（自由绘制）
   - 固定图形模式（支持 20+ 预设形状）
+- **轻度锐化**：功能区按钮仅作为手动图像编辑，支持撤销；不参与默认 OCR 预处理，且锐化可能降低漫画文字识别率。
 - **色彩工具**：
   - 前景色/背景色自定义
   - 取色器（从图像中拾取颜色）

@@ -100,7 +100,6 @@ public:
 
 LanguageSelectionDialog::LanguageSelectionDialog(QWidget *parent)
     : QDialog(parent)
-    , m_languageInfoLabel(new QLabel)
     , m_selectedLanguageCodes(QStringList() << "eng") // 默认选择英文
     , m_languageListWidget(new QListWidget)
 {
@@ -321,10 +320,6 @@ void LanguageSelectionDialog::initUI()
     mainLayout->setSpacing(15);
     
     // 设置列表视图
-    m_languageInfoLabel->setWordWrap(true);
-    m_languageInfoLabel->setStyleSheet("QLabel { color: black; background: transparent; }");
-    mainLayout->addWidget(m_languageInfoLabel);
-
     m_languageListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
     m_languageListWidget->setAlternatingRowColors(false); // 去掉交替行颜色
     m_languageListWidget->setItemDelegate(new CheckableListDelegate(this));
@@ -438,6 +433,7 @@ void LanguageSelectionDialog::loadAvailableLanguages()
     
     // 语言代码到显示名称的映射
     m_languageMap.insert("eng", "英文");
+    m_languageMap.insert("jpn_vert", "日语（竖排）");
     m_languageMap.insert("chi_sim", "中文(简体)");
     m_languageMap.insert("chi_tra", "中文(繁体)");
     m_languageMap.insert("fra", "français");
@@ -475,10 +471,6 @@ void LanguageSelectionDialog::loadAvailableLanguages()
         
         availableLanguages.insert(languageCode, displayName);
     }
-    
-    m_languageInfoLabel->setText(
-        "仅显示有效的 Tesseract .traineddata 模型；Git LFS 指针文件不是模型，会自动忽略。"
-        "可将真实模型放入程序或项目的 tessdata 目录，或通过 TESSDATA_PREFIX 指定目录。");
     
     // 添加列表项
     for (auto it = availableLanguages.constBegin(); it != availableLanguages.constEnd(); ++it) {

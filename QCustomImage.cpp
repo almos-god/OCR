@@ -264,6 +264,55 @@ QCustomImage::QCustomImage(int width, int height)
         update();
         emit refresh_signals();
     }
+    QImage QCustomImage::sharpenImage(const QImage &source)
+    {
+        if (source.isNull())
+            return {};
+
+        const QImage input = source.convertToFormat(QImage::Format_ARGB32);
+        if (input.isNull())
+            return {};
+
+        QImage sharpened(input.size(), QImage::Format_ARGB32);
+        const int weights[] = {1, 2, 1};
+        for (int y = 0; y < input.height(); ++y) {
+            QRgb *outputLine = reinterpret_cast<QRgb *>(sharpened.scanLine(y));
+            const QRgb *rows[] = {
+                reinterpret_cast<const QRgb *>(input.constScanLine(qMax(0, y - 1))),
+                reinterpret_cast<const QRgb *>(input.constScanLine(y)),
+                reinterpret_cast<const QRgb *>(input.constScanLine(qMin(y + 1, input.height() - 1)))
+            };
+            for (int x = 0; x < input.width(); ++x) {
+                int blurredRed = 0;
+                int blurredGreen = 0;
+                int blurredBlue = 0;
+                for (int row = 0; row < 3; ++row) {
+                    for (int column = 0; column < 3; ++column) {
+                        const int sampleX = qBound(0, x + column - 1,
+                                                   input.width() - 1);
+                        const QRgb sample = rows[row][sampleX];
+                        const int weight = weights[row] * weights[column];
+                        blurredRed += qRed(sample) * weight;
+                        blurredGreen += qGreen(sample) * weight;
+                        blurredBlue += qBlue(sample) * weight;
+                    }
+                }
+                const QRgb center = rows[1][x];
+                const auto sharpenChannel = [](int value, int blurred) {
+                    blurred = (blurred + 8) / 16;
+                    return qBound(0, (23 * value - 3 * blurred + 10) / 20, 255);
+                };
+                outputLine[x] = qRgba(
+                    sharpenChannel(qRed(center), blurredRed),
+                    sharpenChannel(qGreen(center), blurredGreen),
+                    sharpenChannel(qBlue(center), blurredBlue),
+                    qAlpha(center));
+            }
+        }
+
+        sharpened.setDevicePixelRatio(1.0);
+        return sharpened;
+    }
     // 进行缩放
     void QCustomImage::doScaling(qreal factor)
     {
