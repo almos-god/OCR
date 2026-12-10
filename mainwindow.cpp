@@ -58,6 +58,7 @@
 #include <vector>
 #include "language_selection_dialog.h"
 #include "lama_inpainter.h"
+#include "notification_window.h"
 
 #ifdef OCR_HAVE_OPENCV
 #include <opencv2/core.hpp>
@@ -727,6 +728,7 @@ MainWindow::MainWindow(QWidget *parent)
         }
     }
     ui->setupUi(this);
+    m_notificationWindow = new NotificationWindow(this);
     ui->ocr->setCheckable(true);
     connect(m_ocrWatcher, &QFutureWatcher<void>::finished, this, [this]() {
         ui->ocr->setEnabled(true);
@@ -1978,85 +1980,20 @@ void MainWindow::get_refresh()
 /**
  * @brief 显示浮动提示信息框
  * @param message 要显示的提示信息
- * @param timeout 显示时长（毫秒），超时后自动关闭
+ * @param timeout 显示时长（毫秒），超时后自动隐藏
  *
  * 功能说明：
  * - 创建半透明背景的浮动提示框
  * - 根据文本内容自动调整大小
  * - 在窗口中央偏上位置显示
- * - 超时后自动销毁
+ * - 超时后自动隐藏
  */
 void MainWindow::showFloatingMessage(const QString &message, int timeout) {
-    // 创建浮动提示框
-    QLabel *floatingMessage = new QLabel(this);
-
-    // 设置提示文本和样式
-    floatingMessage->setText(message);
-    floatingMessage->setStyleSheet(
-        "QLabel {"
-        "background-color: white; border: 1px solid black; padding: 5px;"
-        "   font-weight: bold;"                          // 粗体字
-        "   font-size: 14px;"                            // 字体大小
-        "}"
-        );
-
-    // 设置文本居中对齐和自动换行
-    floatingMessage->setAlignment(Qt::AlignCenter);
-    floatingMessage->setWordWrap(true);  // 启用自动换行
-
-    // 计算自适应大小
-    // 获取文本的理想大小，并添加边距
-    QFontMetrics fontMetrics(floatingMessage->font());
-    QRect textRect = fontMetrics.boundingRect(
-        0, 0,
-        this->width() * 0.6,  // 最大宽度为窗口宽度的60%
-        0,                    // 高度不限
-        Qt::TextWordWrap,     // 支持换行
-        message
-        );
-
-    // 设置提示框大小（文本大小 + 内边距）
-    int width = textRect.width() + 40;   // 文本宽度 + 左右内边距
-    int height = textRect.height() + 30; // 文本高度 + 上下内边距
-
-    // 限制最小和最大尺寸 - 修正类型转换问题
-    int maxWidth = static_cast<int>(this->width() * 0.7);   // 转换为int类型
-    int maxHeight = static_cast<int>(this->height() * 0.3); // 转换为int类型
-
-    width = qMax(200, qMin(width, maxWidth));      // 最小200px，最大窗口70%宽度
-    height = qMax(60, qMin(height, maxHeight));    // 最小60px，最大窗口30%高度
-
-    // 计算居中位置（窗口中央偏上20%位置）
-    int x = (this->width() - width) / 2;
-    int y = this->height() * 0.3 - height / 2;  // 在窗口30%高度位置居中
-
-    // 设置提示框位置和大小
-    floatingMessage->setGeometry(x, y, width, height);
-
-    // 设置窗口属性
-    floatingMessage->setWindowFlags(Qt::FramelessWindowHint | Qt::ToolTip);  // 无边框，工具提示样式
-    floatingMessage->setAttribute(Qt::WA_ShowWithoutActivating);             // 显示时不激活窗口
-
-    // 显示提示框
-    floatingMessage->show();
-    floatingMessage->raise();   // 置于顶层
-    floatingMessage->activateWindow();  // 激活窗口确保可见
-
-    // 设置定时器，超时后自动关闭并销毁提示框
-    QTimer::singleShot(timeout, floatingMessage, &QLabel::deleteLater);
-
-    // 可选：添加淡出动画效果（如果timeout足够长）
-    if (timeout > 500) {
-        QPropertyAnimation *animation = new QPropertyAnimation(floatingMessage, "windowOpacity", floatingMessage);
-        animation->setDuration(500);
-        animation->setStartValue(1.0); // 起始完全不透明
-        animation->setEndValue(0.0);   // 结束完全透明
-
-        // 在定时器结束前500ms启动淡出动画
-        QTimer::singleShot(timeout - 500, animation, [animation]() {
-            animation->start(QAbstractAnimation::DeleteWhenStopped);
-        });
+    if (!m_notificationWindow) {
+        qWarning() << "Cannot show a notification before it is initialized";
+        return;
     }
+    m_notificationWindow->showMessage(message, timeout);
 }
 
 bool MainWindow::initializeTesseract(const QStringList &languageCodes, QString &errorMessage)

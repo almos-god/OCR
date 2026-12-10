@@ -36,6 +36,8 @@ class MainWindow;
 }
 QT_END_NAMESPACE
 
+class NotificationWindow;
+
 struct OcrTextRegion
 {
     QRect bounds;
@@ -125,6 +127,7 @@ private:
     void showTranslatedImagePreview(const QImage &image);
     void finishImageTranslation(const QString &errorMessage = QString());
     Ui::MainWindow *ui;
+    NotificationWindow *m_notificationWindow = nullptr;
     QPixmap *pix;
     QCustomImage* customImage;
     QGraphicsView* graphicsView;

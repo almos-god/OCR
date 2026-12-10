@@ -1,11 +1,93 @@
 #include "mainwindow.h"
+#include "Logger.hpp"
 
 #include <QApplication>
+#include <QDir>
+#include <QMessageLogContext>
+#include <QStandardPaths>
 #include <QTextStream>
+#include <iostream>
+
+namespace {
+
+void applicationMessageHandler(QtMsgType type,
+                               const QMessageLogContext &context,
+                               const QString &message)
+{
+    auto &logger = CSFastNet::Utils::Logger::Instance();
+    const QString formattedMessage =
+        context.file
+            ? QStringLiteral("%1:%2: %3")
+                  .arg(QString::fromUtf8(context.file))
+                  .arg(context.line)
+                  .arg(message)
+            : message;
+    const std::string text = formattedMessage.toUtf8().toStdString();
+    switch (type) {
+    case QtDebugMsg:
+        logger.Debug(text);
+        break;
+    case QtInfoMsg:
+        logger.Info(text);
+        break;
+    case QtWarningMsg:
+        logger.Warning(text);
+        break;
+    case QtCriticalMsg:
+    case QtFatalMsg:
+        logger.Error(text);
+        break;
+    }
+}
+
+class QtMessageHandlerGuard
+{
+public:
+    void install()
+    {
+        m_previousHandler = qInstallMessageHandler(applicationMessageHandler);
+        m_installed = true;
+    }
+
+    ~QtMessageHandlerGuard()
+    {
+        if (m_installed)
+            qInstallMessageHandler(m_previousHandler);
+    }
+
+private:
+    QtMessageHandler m_previousHandler = nullptr;
+    bool m_installed = false;
+};
+
+}
 
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
+    a.setOrganizationName("OCR");
+    a.setApplicationName("DrawingPadPro");
+
+    QtMessageHandlerGuard messageHandlerGuard;
+    const QString logDirectory =
+        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (logDirectory.isEmpty() || !QDir().mkpath(logDirectory)) {
+        std::cerr << "Unable to create the application log directory" << std::endl;
+    } else {
+        const QString logFilePath =
+            QDir(logDirectory).filePath("application.log");
+        std::string logError;
+        auto &logger = CSFastNet::Utils::Logger::Instance();
+        if (!logger.Initialize(logFilePath.toUtf8().toStdString(), false,
+                               &logError)) {
+            std::cerr << logError << std::endl;
+        } else {
+            messageHandlerGuard.install();
+            logger.Info("Application log: "
+                        + logFilePath.toUtf8().toStdString());
+        }
+    }
+
     const QStringList arguments = a.arguments();
     if (arguments.size() > 1 && arguments.at(1) == "--ocr-diagnostic") {
         QTextStream standardOutput(stdout);

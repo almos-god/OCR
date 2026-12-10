@@ -25,7 +25,9 @@ class Logger {
 public:
     static Logger& Instance();
 
-    void Initialize(const std::string& logFile = "debug.log", bool clearExisting = false);
+    bool Initialize(const std::string& logFile = "debug.log",
+                    bool clearExisting = false,
+                    std::string *errorMessage = nullptr);
 
     void SetLogCallback(std::function<void(const std::string&)> callback);
 

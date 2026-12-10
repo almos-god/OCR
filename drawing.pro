@@ -21,6 +21,8 @@ SOURCES += \
     main.cpp \
     QCustomImage.cpp \
     mainwindow.cpp \
+    Logger.cpp \
+    notification_window.cpp \
     screenshottool.cpp \
     size_dialog.cpp \
     language_selection_dialog.cpp \
@@ -29,6 +31,8 @@ SOURCES += \
 HEADERS += \
     QCustomImage.h \
     mainwindow.h \
+    Logger.hpp \
+    notification_window.h \
     screenshottool.h \
     size_dialog.h \
     enum_mappings.h \

@@ -1,4 +1,6 @@
 #include "Logger.hpp"
+#include <ctime>
+#include <exception>
 #include <iomanip>
 #include <iostream>
 
@@ -18,12 +20,14 @@ Logger& Logger::Instance() {
     return instance;
 }
 
-void Logger::Initialize(const std::string& logFile, bool clearExisting) {
+bool Logger::Initialize(const std::string& logFile, bool clearExisting,
+                        std::string *errorMessage) {
     if (m_running.load()) {
-        return;
+        return true;
     }
 
     m_logFilePath = logFile;
+    m_logFile.clear();
 
     if (clearExisting) {
         m_logFile.open(logFile, std::ios::out | std::ios::trunc);
@@ -32,12 +36,23 @@ void Logger::Initialize(const std::string& logFile, bool clearExisting) {
     }
 
     if (!m_logFile.is_open()) {
-        std::cerr << "[Logger] Failed to open log file: " << logFile << std::endl;
-        return;
+        if (errorMessage)
+            *errorMessage = "Failed to open log file: " + logFile;
+        return false;
     }
 
     m_running = true;
-    m_workerThread = std::thread(&Logger::WorkerThread, this);
+    try {
+        m_workerThread = std::thread(&Logger::WorkerThread, this);
+    } catch (const std::exception &error) {
+        m_running = false;
+        m_logFile.close();
+        if (errorMessage)
+            *errorMessage = "Failed to start logger thread: "
+                            + std::string(error.what());
+        return false;
+    }
+    return true;
 }
 
 void Logger::SetLogCallback(std::function<void(const std::string&)> callback) {
@@ -50,7 +65,7 @@ void Logger::SetLogLevel(LogLevel level) {
 }
 
 void Logger::Log(LogLevel level, const std::string& message) {
-    if (level < m_minLevel.load()) {
+    if (!m_running.load() || level < m_minLevel.load()) {
         return;
     }
 
@@ -98,6 +113,7 @@ void Logger::Stop() {
 void Logger::WorkerThread() {
     while (true) {
         LogEntry entry;
+        std::function<void(const std::string&)> callback;
         bool hasEntry = false;
         bool isQueueEmpty = false;
 
@@ -118,15 +134,20 @@ void Logger::WorkerThread() {
                 entry = std::move(m_logQueue.front());
                 m_logQueue.pop();
                 hasEntry = true;
+                callback = m_callback;
             }
 
             isQueueEmpty = m_logQueue.empty();
         }
 
         if (hasEntry) {
-            auto time = std::chrono::system_clock::to_time_t(entry.timestamp);
-            std::tm tm;
-            localtime_r(&time, &tm);  // Linux 兼容
+            const auto time = std::chrono::system_clock::to_time_t(entry.timestamp);
+            std::tm tm{};
+#ifdef _WIN32
+            localtime_s(&tm, &time);
+#else
+            localtime_r(&time, &tm);
+#endif
 
             const char* levelStr = "";
             switch (entry.level) {
@@ -152,9 +173,9 @@ void Logger::WorkerThread() {
                 }
             }
 
-            if (m_callback) {
+            if (callback) {
                 try {
-                    m_callback(logStr);
+                    callback(logStr);
                 } catch (...) {
                     // 防止回调抛出异常破坏日志线程
                 }
