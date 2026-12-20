@@ -934,7 +934,8 @@ MainWindow::MainWindow(QWidget *parent)
             showFolderImage(m_folderImageIndex + 1);
     });
     statusBar->addPermanentWidget(valueLabel);
-    statusBar->addPermanentWidget(slider);
+    // 给 slider 设 stretch，使其像之前一样占据右侧约一半空间，左侧文件夹信息区占另一半
+    statusBar->addPermanentWidget(slider, 1);
     updateFolderStatus();
     setStatusBar(statusBar);
 
