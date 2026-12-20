@@ -10,6 +10,10 @@
 #include <QWindow>
 #include <QTimer>
 #include <QTime>
+#include <QTabWidget>
+#include <QTextBrowser>
+#include <QClipboard>
+#include <QApplication>
 #include <cmath>
 #include "tessdata_utils.h"
 
@@ -413,17 +417,104 @@ void LanguageSelectionDialog::initUI()
     buttonLayout->addStretch();
     buttonLayout->addWidget(okButton);
     buttonLayout->addWidget(cancelButton);
-    
+
+    // 标签页一：语言选择（原有内容）
+    QWidget *languagePage = new QWidget(this);
+    languagePage->setStyleSheet("background: transparent;");
+    QVBoxLayout *languageLayout = new QVBoxLayout(languagePage);
+    languageLayout->setContentsMargins(0, 0, 0, 0);
+    languageLayout->setSpacing(15);
+    languageLayout->addWidget(m_languageListWidget);
+    languageLayout->addLayout(buttonLayout);
+
+    // 标签页二：接口（命令行接口说明，供用户复制后在终端调用）
+    QWidget *apiPage = new QWidget(this);
+    apiPage->setStyleSheet("background: transparent;");
+    QVBoxLayout *apiLayout = new QVBoxLayout(apiPage);
+    apiLayout->setContentsMargins(0, 0, 0, 0);
+    apiLayout->setSpacing(10);
+
+    const QString apiPlainText = QStringLiteral(
+        "图像文字转换器 - 命令行接口\n"
+        "\n"
+        "在程序所在目录执行以下命令（drawing 为程序名，也可以用 ./run-drawing.sh 代替）：\n"
+        "\n"
+        "1. 直接打开图片\n"
+        "   drawing <图片路径>\n"
+        "\n"
+        "2. OCR 文字识别诊断\n"
+        "   drawing --ocr-diagnostic <图片路径> [语言代码 ...]\n"
+        "   语言代码示例：eng、jpn_vert；未指定时默认 jpn_vert。\n"
+        "\n"
+        "3. 整页翻译诊断\n"
+        "   drawing --page-translation-diagnostic <输入图片> <输出图片> [OCR语言] [目标语言]\n"
+        "   默认 OCR 语言 jpn_vert，目标语言 zho_Hans（简体中文）。\n");
+
+    QTextBrowser *apiBrowser = new QTextBrowser(apiPage);
+    apiBrowser->setOpenExternalLinks(false);
+    apiBrowser->setStyleSheet(
+        "QTextBrowser { background: rgba(255, 255, 255, 0.55); border: none; "
+        "border-radius: 8px; padding: 10px; color: black; "
+        "font-size: 13px; }");
+    apiBrowser->setHtml(QStringLiteral(
+        "<h3>命令行接口</h3>"
+        "<p>在程序所在目录执行以下命令（<code>drawing</code> 为程序名，"
+        "也可以用 <code>./run-drawing.sh</code> 代替）：</p>"
+        "<p><b>1. 直接打开图片</b><br>"
+        "<code>drawing &lt;图片路径&gt;</code></p>"
+        "<p><b>2. OCR 文字识别诊断</b><br>"
+        "<code>drawing --ocr-diagnostic &lt;图片路径&gt; [语言代码 ...]</code><br>"
+        "语言代码示例：eng、jpn_vert；未指定时默认 jpn_vert。</p>"
+        "<p><b>3. 整页翻译诊断</b><br>"
+        "<code>drawing --page-translation-diagnostic &lt;输入图片&gt; &lt;输出图片&gt; "
+        "[OCR语言] [目标语言]</code><br>"
+        "默认 OCR 语言 jpn_vert，目标语言 zho_Hans（简体中文）。</p>"));
+
+    QHBoxLayout *apiButtonLayout = new QHBoxLayout();
+    apiButtonLayout->setSpacing(15);
+    QPushButton *copyApiButton = new QPushButton("复制接口说明");
+    copyApiButton->setStyleSheet(
+        "QPushButton { "
+        "background-color: rgba(255, 255, 255, 0.95); "
+        "color: black; "
+        "border: none; "
+        "border-radius: 8px; "
+        "padding: 12px 24px; "
+        "font-weight: bold; "
+        "font-size: 14px; "
+        "}"
+        "QPushButton:hover { background-color: rgba(255, 255, 255, 1); }"
+        "QPushButton:pressed { background-color: rgba(235, 235, 235, 1); }");
+    connect(copyApiButton, &QPushButton::clicked, this, [apiPlainText]() {
+        if (QClipboard *clipboard = QApplication::clipboard())
+            clipboard->setText(apiPlainText);
+    });
+    apiButtonLayout->addStretch();
+    apiButtonLayout->addWidget(copyApiButton);
+    apiLayout->addWidget(apiBrowser, 1);
+    apiLayout->addLayout(apiButtonLayout);
+
+    // 标签页容器：保持原来窗口的透明/圆角风格
+    QTabWidget *tabWidget = new QTabWidget(this);
+    tabWidget->setStyleSheet(
+        "QTabWidget::pane { border: none; background: transparent; }"
+        "QTabBar::tab { background: rgba(255, 255, 255, 0.55); color: black; "
+        "padding: 8px 20px; font-weight: bold; font-size: 14px; "
+        "border-radius: 8px; margin-right: 6px; }"
+        "QTabBar::tab:selected { background: rgba(255, 255, 255, 0.95); }"
+        "QTabBar::tab:hover { background: rgba(255, 255, 255, 0.8); }");
+    tabWidget->addTab(languagePage, "语言选择");
+    tabWidget->addTab(apiPage, "接口");
+
     // 添加到主布局
-    mainLayout->addWidget(m_languageListWidget);
-    mainLayout->addLayout(buttonLayout);
-    
+    mainLayout->addWidget(tabWidget);
+
     // 连接信号和槽
     connect(okButton, &QPushButton::clicked, this, &LanguageSelectionDialog::onOkButtonClicked);
     connect(cancelButton, &QPushButton::clicked, this, &LanguageSelectionDialog::onCancelButtonClicked);
-    
+
     // 设置对话框大小
-    resize(500, 600);
+    resize(560, 640);
 }
 
 void LanguageSelectionDialog::loadAvailableLanguages()
