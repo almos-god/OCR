@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QMessageLogContext>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -124,11 +125,13 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    if (arguments.size() > 1 && arguments.at(1) == "--page-translation-diagnostic") {
+    if (arguments.size() > 1
+        && (arguments.at(1) == "--page-translation-diagnostic"
+            || arguments.at(1) == "--paste-back")) {
         QTextStream standardOutput(stdout);
         QTextStream standardError(stderr);
         if (arguments.size() < 4 || arguments.size() > 6) {
-            standardError << "Usage: drawing --page-translation-diagnostic "
+            standardError << "Usage: drawing --paste-back "
                              "<input-image> <output-image> [ocr-language] [target-language]\n";
             return 2;
         }
@@ -149,6 +152,121 @@ int main(int argc, char *argv[])
             image, languages, targetLanguage, arguments.at(3));
         standardOutput << report << Qt::endl;
         return report.startsWith("ERROR:") ? 1 : 0;
+    }
+
+    // 翻译接口：OCR 识别并输出译文文本（不回贴图片）
+    if (arguments.size() > 1 && arguments.at(1) == "--translate") {
+        QTextStream standardOutput(stdout);
+        QTextStream standardError(stderr);
+        if (arguments.size() < 3 || arguments.size() > 5) {
+            standardError << "Usage: drawing --translate <image> "
+                             "[ocr-language] [target-language]\n";
+            return 2;
+        }
+        const QImage image(arguments.at(2));
+        if (image.isNull()) {
+            standardError << "Could not load image: " << arguments.at(2) << '\n';
+            return 2;
+        }
+        const QStringList languages = arguments.size() > 3
+            ? QStringList{arguments.at(3)}
+            : QStringList{"jpn_vert"};
+        const QString targetLanguage =
+            arguments.size() > 4 ? arguments.at(4) : QStringLiteral("zho_Hans");
+        MainWindow window;
+        const QString report =
+            window.runTranslationDiagnostics(image, languages, targetLanguage);
+        standardOutput << report << Qt::endl;
+        return report.startsWith("ERROR:") ? 1 : 0;
+    }
+
+    // 批量图片语言转换接口：批量 OCR、翻译并回贴到输出文件夹
+    if (arguments.size() > 1 && arguments.at(1) == "--batch-translate") {
+        QTextStream standardOutput(stdout);
+        QTextStream standardError(stderr);
+        if (arguments.size() < 4 || arguments.size() > 6) {
+            standardError << "Usage: drawing --batch-translate "
+                             "<source-folder> <output-folder> "
+                             "[ocr-language] [target-language]\n";
+            return 2;
+        }
+        const QString sourceFolder = arguments.at(2);
+        const QString outputFolder = arguments.at(3);
+        const QStringList languages = arguments.size() > 4
+            ? QStringList{arguments.at(4)}
+            : QStringList{"jpn_vert"};
+        const QString targetLanguage =
+            arguments.size() > 5 ? arguments.at(5) : QStringLiteral("zho_Hans");
+        QDir sourceDir(sourceFolder);
+        if (!sourceDir.exists()) {
+            standardError << "Source folder does not exist: " << sourceFolder << '\n';
+            return 2;
+        }
+        if (!QDir().mkpath(outputFolder)) {
+            standardError << "Could not create output folder: " << outputFolder << '\n';
+            return 2;
+        }
+        const QFileInfoList entries = sourceDir.entryInfoList(
+            QDir::Files | QDir::Readable, QDir::Name | QDir::IgnoreCase);
+        QFileInfoList imageFiles;
+        for (const QFileInfo &entry : entries) {
+            QImageReader reader(entry.filePath());
+            if (reader.canRead())
+                imageFiles.append(entry);
+        }
+        if (imageFiles.isEmpty()) {
+            standardError << "No readable images in folder: " << sourceFolder << '\n';
+            return 2;
+        }
+        MainWindow window;
+        int successCount = 0;
+        int failedCount = 0;
+        for (const QFileInfo &entry : imageFiles) {
+            QImageReader reader(entry.filePath());
+            const QImage image = reader.read();
+            if (image.isNull()) {
+                ++failedCount;
+                standardError << entry.fileName() << ": could not read image\n";
+                continue;
+            }
+            const QString outputPath =
+                QDir(outputFolder).filePath(entry.fileName());
+            const QString report = window.translateImageToFile(
+                image, languages, targetLanguage, outputPath);
+            if (report.startsWith("ERROR:")) {
+                ++failedCount;
+                standardError << entry.fileName() << ": " << report << '\n';
+            } else {
+                ++successCount;
+                standardOutput << entry.fileName() << " -> " << outputPath << '\n';
+            }
+        }
+        standardOutput << QStringLiteral("completed: %1, failed: %2")
+                              .arg(successCount).arg(failedCount)
+                       << Qt::endl;
+        return failedCount == 0 ? 0 : 1;
+    }
+
+    // 图片锐化接口
+    if (arguments.size() > 1 && arguments.at(1) == "--sharpen") {
+        QTextStream standardOutput(stdout);
+        QTextStream standardError(stderr);
+        if (arguments.size() != 4) {
+            standardError << "Usage: drawing --sharpen <input-image> <output-image>\n";
+            return 2;
+        }
+        const QImage image(arguments.at(2));
+        if (image.isNull()) {
+            standardError << "Could not load image: " << arguments.at(2) << '\n';
+            return 2;
+        }
+        const QImage sharpened = QCustomImage::sharpenImage(image);
+        if (sharpened.isNull() || !sharpened.save(arguments.at(3))) {
+            standardError << "Could not save image: " << arguments.at(3) << '\n';
+            return 1;
+        }
+        standardOutput << "saved: " << arguments.at(3) << Qt::endl;
+        return 0;
     }
 
     MainWindow w;

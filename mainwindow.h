@@ -87,6 +87,10 @@ public:
                                           const QStringList &languageCodes,
                                           const QString &targetLanguage,
                                           const QString &outputPath);
+    // 命令行翻译接口：仅做 OCR + 翻译文本，不回贴图片
+    QString runTranslationDiagnostics(const QImage &image,
+                                      const QStringList &languageCodes,
+                                      const QString &targetLanguage);
     QStringList currentOcrLanguageCodes() const;
     QString currentTranslationTarget() const;
     QString translateImageToFile(const QImage &image,
@@ -238,6 +242,8 @@ private:
     QString m_pageTranslationDiagnosticOutputPath;
     QString m_pageTranslationDiagnosticReport;
     QString m_pageTranslationDiagnosticError;
+    bool m_pageTranslationTextOnly = false; // 命令行翻译接口：只输出文本不回贴
+    void buildTranslationTextReport();
     bool m_ocrPanelOpen = false;
 
     // Tesseract API 实例（作为成员变量，避免重复创建和销毁）

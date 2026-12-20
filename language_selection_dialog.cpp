@@ -442,13 +442,22 @@ void LanguageSelectionDialog::initUI()
         "1. 直接打开图片\n"
         "   drawing <图片路径>\n"
         "\n"
-        "2. OCR 文字识别诊断\n"
+        "2. 文字提取（OCR 识别诊断）\n"
         "   drawing --ocr-diagnostic <图片路径> [语言代码 ...]\n"
         "   语言代码示例：eng、jpn_vert；未指定时默认 jpn_vert。\n"
         "\n"
-        "3. 整页翻译诊断\n"
-        "   drawing --page-translation-diagnostic <输入图片> <输出图片> [OCR语言] [目标语言]\n"
-        "   默认 OCR 语言 jpn_vert，目标语言 zho_Hans（简体中文）。\n");
+        "3. 翻译（OCR 识别并输出译文文本，不回贴图片）\n"
+        "   drawing --translate <图片路径> [OCR语言] [目标语言]\n"
+        "   默认 OCR 语言 jpn_vert，目标语言 zho_Hans（简体中文）。\n"
+        "\n"
+        "4. 图片回贴（OCR + 翻译 + 背景修复 + 译文回贴到图片）\n"
+        "   drawing --paste-back <输入图片> <输出图片> [OCR语言] [目标语言]\n"
+        "\n"
+        "5. 批量图片语言转换（批量处理文件夹内图片）\n"
+        "   drawing --batch-translate <源文件夹> <输出文件夹> [OCR语言] [目标语言]\n"
+        "\n"
+        "6. 图片锐化\n"
+        "   drawing --sharpen <输入图片> <输出图片>\n");
 
     QTextBrowser *apiBrowser = new QTextBrowser(apiPage);
     apiBrowser->setOpenExternalLinks(false);
@@ -462,13 +471,22 @@ void LanguageSelectionDialog::initUI()
         "也可以用 <code>./run-drawing.sh</code> 代替）：</p>"
         "<p><b>1. 直接打开图片</b><br>"
         "<code>drawing &lt;图片路径&gt;</code></p>"
-        "<p><b>2. OCR 文字识别诊断</b><br>"
+        "<p><b>2. 文字提取（OCR 识别诊断）</b><br>"
         "<code>drawing --ocr-diagnostic &lt;图片路径&gt; [语言代码 ...]</code><br>"
         "语言代码示例：eng、jpn_vert；未指定时默认 jpn_vert。</p>"
-        "<p><b>3. 整页翻译诊断</b><br>"
-        "<code>drawing --page-translation-diagnostic &lt;输入图片&gt; &lt;输出图片&gt; "
+        "<p><b>3. 翻译（OCR 识别并输出译文文本，不回贴图片）</b><br>"
+        "<code>drawing --translate &lt;图片路径&gt; [OCR语言] [目标语言]</code><br>"
+        "默认 OCR 语言 jpn_vert，目标语言 zho_Hans（简体中文）。</p>"
+        "<p><b>4. 图片回贴</b><br>"
+        "<code>drawing --paste-back &lt;输入图片&gt; &lt;输出图片&gt; "
         "[OCR语言] [目标语言]</code><br>"
-        "默认 OCR 语言 jpn_vert，目标语言 zho_Hans（简体中文）。</p>"));
+        "执行 OCR、翻译、背景修复并将译文回贴到图片。</p>"
+        "<p><b>5. 批量图片语言转换</b><br>"
+        "<code>drawing --batch-translate &lt;源文件夹&gt; &lt;输出文件夹&gt; "
+        "[OCR语言] [目标语言]</code><br>"
+        "批量处理源文件夹中的图片，结果输出到输出文件夹。</p>"
+        "<p><b>6. 图片锐化</b><br>"
+        "<code>drawing --sharpen &lt;输入图片&gt; &lt;输出图片&gt;</code></p>"));
 
     QHBoxLayout *apiButtonLayout = new QHBoxLayout();
     apiButtonLayout->setSpacing(15);
@@ -509,9 +527,29 @@ void LanguageSelectionDialog::initUI()
     // 添加到主布局
     mainLayout->addWidget(tabWidget);
 
+    // 底部关闭按钮
+    QHBoxLayout *closeLayout = new QHBoxLayout();
+    closeLayout->addStretch();
+    QPushButton *closeButton = new QPushButton("关闭");
+    closeButton->setStyleSheet(
+        "QPushButton { "
+        "background-color: rgba(255, 255, 255, 0.95); "
+        "color: black; "
+        "border: none; "
+        "border-radius: 8px; "
+        "padding: 12px 24px; "
+        "font-weight: bold; "
+        "font-size: 14px; "
+        "}"
+        "QPushButton:hover { background-color: rgba(255, 255, 255, 1); }"
+        "QPushButton:pressed { background-color: rgba(235, 235, 235, 1); }");
+    closeLayout->addWidget(closeButton);
+    mainLayout->addLayout(closeLayout);
+
     // 连接信号和槽
     connect(okButton, &QPushButton::clicked, this, &LanguageSelectionDialog::onOkButtonClicked);
     connect(cancelButton, &QPushButton::clicked, this, &LanguageSelectionDialog::onCancelButtonClicked);
+    connect(closeButton, &QPushButton::clicked, this, &QDialog::reject);
 
     // 设置对话框大小
     resize(560, 640);

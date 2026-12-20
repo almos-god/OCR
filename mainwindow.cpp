@@ -1607,7 +1607,12 @@ void MainWindow::handleTranslationWorkerOutput()
             }
             if (m_pageTranslationRequests.isEmpty()) {
                 if (m_pageTranslationError.isEmpty()) {
-                    startImageInpainting();
+                    if (m_pageTranslationTextOnly) {
+                        buildTranslationTextReport();
+                        finishImageTranslation();
+                    } else {
+                        startImageInpainting();
+                    }
                 } else {
                     finishImageTranslation(m_pageTranslationError);
                 }
@@ -3435,6 +3440,70 @@ QString MainWindow::runPageTranslationDiagnostics(
     disconnect(completionConnection);
     m_pageTranslationDiagnostic = false;
     m_pageTranslationDiagnosticOutputPath.clear();
+    if (!m_pageTranslationDiagnosticError.isEmpty()) {
+        return QStringLiteral("ERROR: %1\n%2")
+            .arg(m_pageTranslationDiagnosticError, m_pageTranslationDiagnosticReport);
+    }
+    return m_pageTranslationDiagnosticReport;
+}
+
+void MainWindow::buildTranslationTextReport()
+{
+    QStringList report;
+    for (const OcrTextRegion &region : m_pageTranslationRegions) {
+        if (region.translation.trimmed().isEmpty())
+            continue;
+        report.append(QStringLiteral("原文: %1").arg(region.text.simplified()));
+        report.append(QStringLiteral("译文: %1").arg(region.translation.simplified()));
+    }
+    m_pageTranslationDiagnosticReport = report.join(QLatin1Char('\n'));
+}
+
+QString MainWindow::runTranslationDiagnostics(
+    const QImage &image, const QStringList &languageCodes,
+    const QString &targetLanguage)
+{
+    if (image.isNull())
+        return QStringLiteral("ERROR: 输入图片为空");
+    if (languageCodes.isEmpty())
+        return QStringLiteral("ERROR: 未指定 OCR 语言");
+    if (targetLanguage.isEmpty())
+        return QStringLiteral("ERROR: 未指定译文目标语言");
+    const int targetIndex = m_translationTargetCombo->findData(targetLanguage);
+    if (targetIndex < 1)
+        return QStringLiteral("ERROR: 不支持的目标语言: %1").arg(targetLanguage);
+    if (m_pageTranslationActive)
+        return QStringLiteral("ERROR: 图片翻译正在处理中");
+
+    m_translationTargetCombo->setCurrentIndex(targetIndex);
+    m_pageTranslationDiagnostic = true;
+    m_pageTranslationTextOnly = true;
+    m_pageTranslationSilent = true;
+    m_pageTranslationDiagnosticOutputPath.clear();
+    m_pageTranslationDiagnosticReport.clear();
+    m_pageTranslationDiagnosticError.clear();
+
+    QEventLoop loop;
+    const QMetaObject::Connection completionConnection =
+        connect(this, &MainWindow::pageTranslationFinished,
+                &loop, &QEventLoop::quit);
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    connect(&timeout, &QTimer::timeout, this, [this]() {
+        if (m_pageTranslationActive)
+            finishImageTranslation("翻译超过 5 分钟，已停止等待");
+    });
+
+    beginImageTranslation(image, languageCodes, targetLanguage);
+    if (m_pageTranslationActive) {
+        timeout.start(5 * 60 * 1000);
+        loop.exec();
+    }
+
+    disconnect(completionConnection);
+    m_pageTranslationTextOnly = false;
+    m_pageTranslationDiagnostic = false;
+    m_pageTranslationSilent = false;
     if (!m_pageTranslationDiagnosticError.isEmpty()) {
         return QStringLiteral("ERROR: %1\n%2")
             .arg(m_pageTranslationDiagnosticError, m_pageTranslationDiagnosticReport);
