@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QMessageLogContext>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -66,7 +67,8 @@ int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
     a.setOrganizationName("OCR");
-    a.setApplicationName("DrawingPadPro");
+    a.setApplicationName("图像文字转换器");
+    a.setApplicationDisplayName(QStringLiteral("图像文字转换器"));
 
     QtMessageHandlerGuard messageHandlerGuard;
     const QString localLogPath =
@@ -151,6 +153,15 @@ int main(int argc, char *argv[])
 
     MainWindow w;
     w.show();
+
+    // 支持系统「打开方式」传入图片路径：drawing <图片路径>
+    for (int i = 1; i < arguments.size(); ++i) {
+        const QString &argument = arguments.at(i);
+        if (!argument.startsWith('-') && QFileInfo::exists(argument)) {
+            w.openImageFile(argument);
+            break;
+        }
+    }
 
     return a.exec();
 }

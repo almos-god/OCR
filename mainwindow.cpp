@@ -747,7 +747,7 @@ MainWindow::MainWindow(QWidget *parent)
     int miderlonger = 1600;
     int miderwider = 720;
     // 设置标题
-    setWindowTitle("DrawingPadPro");
+    setWindowTitle("图像文字转换器");
     setWindowIcon(QIcon(":/new/prefix1/FlatUiPicture.ico"));
 
     QMainWindow::resize(miderlonger, miderwider);
@@ -2112,6 +2112,24 @@ void MainWindow::openImage()
         updateFolderStatus();
         startPreOcr();
     }
+}
+
+void MainWindow::openImageFile(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+
+    QImage image(path);
+    if (image.isNull()) {
+        QMessageBox::warning(this, "Error", "Failed to load the image.");
+        return;
+    }
+    m_folderImages.clear();
+    m_folderImageIndex = -1;
+    filename = path;
+    customImage->setimage(image);
+    updateFolderStatus();
+    startPreOcr();
 }
 
 void MainWindow::openAiImageDialog()

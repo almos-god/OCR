@@ -102,6 +102,8 @@ public slots:
     void saveImage(); // 修改为接受bool参数
     void startNewDrawingProcess();
     void openImage();
+    // 由命令行（如系统「打开方式」）传入图片路径时直接打开
+    void openImageFile(const QString &path);
     void anotheringsaveImage();
     void exitApp();
     void showBoundary();
