@@ -1085,7 +1085,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->undo, &QAction::triggered, this, [this]() {
         int result = customImage->undoimage();
         if (result == -1) {
-            QMessageBox::information(this, "信息", "已是最后一个.");
+            QMessageBox::information(this, translateNotificationText("信息"),
+                                     translateNotificationText("已是最后一个."));
         }
         this->get_refresh();
     });
@@ -1093,7 +1094,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->redo, &QAction::triggered, this, [this]() {
         int result = customImage->redoimage();
         if (result == -1) {
-            QMessageBox::information(this, "信息", "已是第一个.");
+            QMessageBox::information(this, translateNotificationText("信息"),
+                                     translateNotificationText("已是第一个."));
         }
         this->get_refresh();
     });
@@ -2423,7 +2425,10 @@ QStringList MainWindow::uiNotificationSourceTexts()
         "当前没有可处理的图片",
         "正在识别文字区域...",
         "正在逐块翻译...",
-        "正在修复原文字背景..."
+        "正在修复原文字背景...",
+        "信息",
+        "已是最后一个.",
+        "已是第一个."
     };
 }
 
