@@ -291,23 +291,29 @@ QCustomImage::QCustomImage(int width, int height)
         if (input.isNull())
             return {};
 
+        // 用 5x5 高斯模糊做 unsharp mask（比 3x3 半径更大，对模糊的漫画文字更有效），
+        // 并叠加轻度对比度增强，让文字边缘更清晰。
+        const int w = input.width();
+        const int h = input.height();
+        const int weights[5] = {1, 4, 6, 4, 1};
+        const double sharpenAmount = 0.8; // 锐化强度
+        const double contrast = 1.15;     // 对比度（以 128 为中心）
+
         QImage sharpened(input.size(), QImage::Format_ARGB32);
-        const int weights[] = {1, 2, 1};
-        for (int y = 0; y < input.height(); ++y) {
+        for (int y = 0; y < h; ++y) {
             QRgb *outputLine = reinterpret_cast<QRgb *>(sharpened.scanLine(y));
-            const QRgb *rows[] = {
-                reinterpret_cast<const QRgb *>(input.constScanLine(qMax(0, y - 1))),
-                reinterpret_cast<const QRgb *>(input.constScanLine(y)),
-                reinterpret_cast<const QRgb *>(input.constScanLine(qMin(y + 1, input.height() - 1)))
-            };
-            for (int x = 0; x < input.width(); ++x) {
+            const QRgb *rows[5];
+            for (int dy = -2; dy <= 2; ++dy) {
+                rows[dy + 2] = reinterpret_cast<const QRgb *>(
+                    input.constScanLine(qBound(0, y + dy, h - 1)));
+            }
+            for (int x = 0; x < w; ++x) {
                 int blurredRed = 0;
                 int blurredGreen = 0;
                 int blurredBlue = 0;
-                for (int row = 0; row < 3; ++row) {
-                    for (int column = 0; column < 3; ++column) {
-                        const int sampleX = qBound(0, x + column - 1,
-                                                   input.width() - 1);
+                for (int row = 0; row < 5; ++row) {
+                    for (int column = 0; column < 5; ++column) {
+                        const int sampleX = qBound(0, x + column - 2, w - 1);
                         const QRgb sample = rows[row][sampleX];
                         const int weight = weights[row] * weights[column];
                         blurredRed += qRed(sample) * weight;
@@ -315,10 +321,13 @@ QCustomImage::QCustomImage(int width, int height)
                         blurredBlue += qBlue(sample) * weight;
                     }
                 }
-                const QRgb center = rows[1][x];
-                const auto sharpenChannel = [](int value, int blurred) {
-                    blurred = (blurred + 8) / 16;
-                    return qBound(0, (23 * value - 3 * blurred + 10) / 20, 255);
+                const QRgb center = rows[2][x];
+                const auto sharpenChannel = [sharpenAmount, contrast](int value, int blurred) {
+                    // 5x5 高斯核权重和为 256
+                    const double blur = blurred / 256.0;
+                    double v = value + sharpenAmount * (value - blur);
+                    v = (v - 128.0) * contrast + 128.0;
+                    return qBound(0, static_cast<int>(v + 0.5), 255);
                 };
                 outputLine[x] = qRgba(
                     sharpenChannel(qRed(center), blurredRed),
