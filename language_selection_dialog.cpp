@@ -462,9 +462,11 @@ void LanguageSelectionDialog::initUI()
     QTextBrowser *apiBrowser = new QTextBrowser(apiPage);
     apiBrowser->setOpenExternalLinks(false);
     apiBrowser->setStyleSheet(
-        "QTextBrowser { background: rgba(255, 255, 255, 0.55); border: none; "
-        "border-radius: 8px; padding: 10px; color: black; "
-        "font-size: 13px; }");
+        "QTextBrowser { background: transparent; border: none; "
+        "padding: 10px; color: black; "
+        "font-size: 14px; }");
+    apiBrowser->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    apiBrowser->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     apiBrowser->setHtml(QStringLiteral(
         "<h3>命令行接口</h3>"
         "<p>在程序所在目录执行以下命令（<code>drawing</code> 为程序名，"
@@ -507,8 +509,12 @@ void LanguageSelectionDialog::initUI()
         if (QClipboard *clipboard = QApplication::clipboard())
             clipboard->setText(apiPlainText);
     });
+    QPushButton *closeApiButton = new QPushButton("关闭");
+    closeApiButton->setStyleSheet(copyApiButton->styleSheet());
+    connect(closeApiButton, &QPushButton::clicked, this, &QDialog::reject);
     apiButtonLayout->addStretch();
     apiButtonLayout->addWidget(copyApiButton);
+    apiButtonLayout->addWidget(closeApiButton);
     apiLayout->addWidget(apiBrowser, 1);
     apiLayout->addLayout(apiButtonLayout);
 
@@ -527,29 +533,9 @@ void LanguageSelectionDialog::initUI()
     // 添加到主布局
     mainLayout->addWidget(tabWidget);
 
-    // 底部关闭按钮
-    QHBoxLayout *closeLayout = new QHBoxLayout();
-    closeLayout->addStretch();
-    QPushButton *closeButton = new QPushButton("关闭");
-    closeButton->setStyleSheet(
-        "QPushButton { "
-        "background-color: rgba(255, 255, 255, 0.95); "
-        "color: black; "
-        "border: none; "
-        "border-radius: 8px; "
-        "padding: 12px 24px; "
-        "font-weight: bold; "
-        "font-size: 14px; "
-        "}"
-        "QPushButton:hover { background-color: rgba(255, 255, 255, 1); }"
-        "QPushButton:pressed { background-color: rgba(235, 235, 235, 1); }");
-    closeLayout->addWidget(closeButton);
-    mainLayout->addLayout(closeLayout);
-
     // 连接信号和槽
     connect(okButton, &QPushButton::clicked, this, &LanguageSelectionDialog::onOkButtonClicked);
     connect(cancelButton, &QPushButton::clicked, this, &LanguageSelectionDialog::onCancelButtonClicked);
-    connect(closeButton, &QPushButton::clicked, this, &QDialog::reject);
 
     // 设置对话框大小
     resize(560, 640);
