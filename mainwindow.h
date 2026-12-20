@@ -11,19 +11,24 @@
 #include <QSpinBox>
 #include <QSlider>
 #include <QLabel>
+#include <QPushButton>
 #include <QTabWidget>
 #include <QHBoxLayout>
 #include <QGraphicsScene>
 #include <QProcess>
 #include <QDebug>
 #include <QTextEdit>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QFontComboBox>
+#include <QGroupBox>
 #include <QHash>
 #include <QFutureWatcher>
 #include <QMutex>
 #include <QRect>
 #include <QSet>
 #include <QVector>
+#include <QFileInfoList>
 #include "enum_mappings.h"
 // Tesseract OCR相关头文件
 #include <tesseract/baseapi.h>
@@ -37,6 +42,8 @@ class MainWindow;
 QT_END_NAMESPACE
 
 class NotificationWindow;
+class AiImageChatDialog;
+class BatchImageTranslateWidget;
 
 struct OcrTextRegion
 {
@@ -80,6 +87,13 @@ public:
                                           const QStringList &languageCodes,
                                           const QString &targetLanguage,
                                           const QString &outputPath);
+    QStringList currentOcrLanguageCodes() const;
+    QString currentTranslationTarget() const;
+    QString translateImageToFile(const QImage &image,
+                                 const QStringList &languageCodes,
+                                 const QString &targetLanguage,
+                                 const QString &outputPath);
+    void showBatchCompleteNotification();
     // 在头文件中声明槽函数
 public slots:
     void updateGraphicsViewColor(QRadioButton* radioButton1, QRadioButton* radioButton2);
@@ -99,12 +113,20 @@ signals:
 protected:
     void resizeEvent(QResizeEvent *event);
     void showEvent(QShowEvent * /*event*/);
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void on_ocr_clicked();
     void showLanguageSelectionDialog();
     void onImageChanged();
     void startImageTranslation();
+    void openImageFolder();
+    void showFolderImage(int index);
+    void updateFolderStatus();
+    bool confirmSaveBeforeReplacingImage();
+    void openAiImageDialog();
+    void beginAiFreeSelect();
+    void activateTextTool();
 
 private:
     void contextMenuEvent(QContextMenuEvent *event);
@@ -122,6 +144,9 @@ private:
         OcrPreprocessingMode mode, QStringList *diagnostics);
     void startPreOcr();
     void applyOcrResult(const QString &recognizedText);
+    void beginImageTranslation(const QImage &source,
+                               const QStringList &languageCodes,
+                               const QString &targetLanguage);
     void sendImageTranslationRequests();
     void startImageInpainting();
     void showTranslatedImagePreview(const QImage &image);
@@ -137,6 +162,13 @@ private:
     int viewHeight ;
     QSlider *slider;
     QLabel *valueLabel;
+    QLabel *folderFileNameLabel = nullptr;
+    QLabel *folderPositionLabel = nullptr;
+    QLabel *folderSizeLabel = nullptr;
+    QPushButton *folderPrevButton = nullptr;
+    QPushButton *folderNextButton = nullptr;
+    QFileInfoList m_folderImages;
+    int m_folderImageIndex = -1;
     QTabWidget *tabWidget;
     QHBoxLayout *layout;
 
@@ -153,6 +185,17 @@ private:
     QAction  *showMenuAction;
 
     ScreenshotTool *screenshotTool; // 截图工具
+    QPushButton *m_aiImageButton = nullptr; // AI 文生图入口
+    AiImageChatDialog *m_aiImageDialog = nullptr;
+    BatchImageTranslateWidget *m_batchTranslateWidget = nullptr; // 批量图片翻译回贴控件
+
+    QPushButton *m_textToolButton = nullptr;
+    QGroupBox *m_textPanel = nullptr;
+    QFontComboBox *m_textFontCombo = nullptr;
+    QSpinBox *m_textSizeSpin = nullptr;
+    QCheckBox *m_textBoldCheck = nullptr;
+    QCheckBox *m_textItalicCheck = nullptr;
+    QCheckBox *m_textUnderlineCheck = nullptr;
 
     QPushButton* close;
     QPushButton* save;
@@ -183,11 +226,13 @@ private:
     QHash<quint64, int> m_pageTranslationRequests;
     QSet<quint64> m_retiredPageTranslationRequests;
     QString m_pageTranslationTarget;
+    QStringList m_pageTranslationLanguageCodes;
     QString m_pageTranslationError;
     quint64 m_pageTranslationImageVersion = 0;
     bool m_pageTranslationActive = false;
     bool m_pageTranslationWaitingForWorker = false;
     bool m_pageTranslationDiagnostic = false;
+    bool m_pageTranslationSilent = false;
     QString m_pageTranslationDiagnosticOutputPath;
     QString m_pageTranslationDiagnosticReport;
     QString m_pageTranslationDiagnosticError;

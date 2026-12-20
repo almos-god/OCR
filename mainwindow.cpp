@@ -11,6 +11,8 @@
 #include <QPainter>
 #include <QGraphicsView>
 #include "QCustomImage.h"
+#include "ai_image_chat_dialog.h"
+#include "batch_image_translate_widget.h"
 #include <QMouseEvent>
 #include <QSlider>
 #include <QScrollBar>
@@ -46,11 +48,15 @@
 #include <QTimer>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
+#include <QFileInfo>
 #include <QVBoxLayout>
 #include <QFontMetrics>
 #include <QFontDatabase>
 #include <QEventLoop>
+#include <QImageReader>
 #include <QRegularExpression>
+#include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -738,7 +744,7 @@ MainWindow::MainWindow(QWidget *parent)
     ui->verticalLayoutWidget_2->setFixedSize(160, 180);
     
     // 初始化长宽
-    int miderlonger = 1280;
+    int miderlonger = 1600;
     int miderwider = 720;
     // 设置标题
     setWindowTitle("DrawingPadPro");
@@ -808,11 +814,13 @@ MainWindow::MainWindow(QWidget *parent)
     // 画板
     graphicsView = new QGraphicsView(this);
     viewWidth = this->width()-20; // 获取窗口的宽度
-    viewHeight = this->height()-260; // 获取窗口的高度
-    graphicsView->setGeometry(0, 220, viewWidth, viewHeight);
+    viewHeight = this->height()-290; // 获取窗口的高度
+    graphicsView->setGeometry(0, 250, viewWidth, viewHeight);
 
     graphicsView->setStyleSheet("background:transparent;");
     graphicsView->setFrameShape(QFrame::NoFrame); // 设置无边框
+    graphicsView->installEventFilter(this);
+    graphicsView->viewport()->installEventFilter(this);
     scene = new QGraphicsScene(this);
     scene->update();
     customImage = new QCustomImage(800,600);
@@ -871,8 +879,62 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 创建状态栏
     QStatusBar *statusBar = new QStatusBar(this);
+    statusBar->setFixedHeight(30); // 固定高度，避免按钮把底部边框撑高
+
+    // 左侧文件夹信息区：文件名、序号、像素尺寸、上一张/下一张，按比例平均分配
+    QWidget *folderInfoWidget = new QWidget(this);
+    QHBoxLayout *folderInfoLayout = new QHBoxLayout(folderInfoWidget);
+    folderInfoLayout->setContentsMargins(4, 0, 4, 0);
+    folderInfoLayout->setSpacing(8);
+
+    folderFileNameLabel = new QLabel(this);
+    folderFileNameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    folderPositionLabel = new QLabel(this);
+    folderPositionLabel->setAlignment(Qt::AlignCenter);
+    folderSizeLabel = new QLabel(this);
+    folderSizeLabel->setAlignment(Qt::AlignCenter);
+    folderSizeLabel->setToolTip("当前图片像素尺寸");
+    folderPrevButton = new QPushButton("上一张", this);
+    folderPrevButton->setToolTip("切换到文件夹中的上一张图片");
+    folderNextButton = new QPushButton("下一张", this);
+    folderNextButton->setToolTip("切换到文件夹中的下一张图片");
+
+    // 扁平按钮样式：仅保留淡淡的边框表示可点击
+    const QString flatBtnStyle = QStringLiteral(
+        "QPushButton {"
+        "  border: 1px solid #c8c8c8;"
+        "  border-radius: 3px;"
+        "  background: transparent;"
+        "  padding: 0px 8px;"
+        "}"
+        "QPushButton:hover { background: #eef2f7; border-color: #8ab4e8; }"
+        "QPushButton:pressed { background: #dce6f5; }"
+        "QPushButton:disabled { color: #aaaaaa; border-color: #e6e6e6; }");
+    for (QPushButton *btn : {folderPrevButton, folderNextButton}) {
+        btn->setFlat(true);
+        btn->setFixedSize(60, 22);
+        btn->setStyleSheet(flatBtnStyle);
+        btn->setFocusPolicy(Qt::NoFocus);
+    }
+
+    folderInfoLayout->addWidget(folderFileNameLabel, 2);
+    folderInfoLayout->addWidget(folderPositionLabel, 1);
+    folderInfoLayout->addWidget(folderSizeLabel, 1);
+    folderInfoLayout->addWidget(folderPrevButton, 0);
+    folderInfoLayout->addWidget(folderNextButton, 0);
+    statusBar->addWidget(folderInfoWidget, 1);
+
+    connect(folderPrevButton, &QPushButton::clicked, this, [this]() {
+        if (m_folderImageIndex > 0)
+            showFolderImage(m_folderImageIndex - 1);
+    });
+    connect(folderNextButton, &QPushButton::clicked, this, [this]() {
+        if (m_folderImageIndex >= 0 && m_folderImageIndex + 1 < m_folderImages.size())
+            showFolderImage(m_folderImageIndex + 1);
+    });
     statusBar->addPermanentWidget(valueLabel);
     statusBar->addPermanentWidget(slider);
+    updateFolderStatus();
     setStatusBar(statusBar);
 
     // 连接菜单项的信号和槽
@@ -883,6 +945,7 @@ MainWindow::MainWindow(QWidget *parent)
     // 为每个 QAction 设置快捷键
     ui->new_window->setShortcut(QKeySequence("Ctrl+N"));  // 新建文件快捷键 Ctrl+N
     ui->open_file->setShortcut(QKeySequence("Ctrl+O"));  // 打开文件快捷键 Ctrl+O
+    ui->open_folder->setShortcut(QKeySequence("Ctrl+Shift+O"));
     ui->save->setShortcut(QKeySequence("Ctrl+S"));  // 保存文件快捷键 Ctrl+S
     ui->save_as_anothing_file->setShortcut(QKeySequence("Ctrl+Shift+S"));  // 另存为快捷键 Ctrl+Shift+S
     ui->exit->setShortcut(QKeySequence("Ctrl+Q"));  // 退出快捷键 Ctrl+Q
@@ -902,6 +965,9 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->open_file, &QAction::triggered, this, [this]() {
         openImage();
     });
+
+    connect(ui->open_folder, &QAction::triggered,
+            this, &MainWindow::openImageFolder);
 
     connect(ui->save, &QAction::triggered, this, [this]() {
         saveImage();
@@ -931,6 +997,84 @@ MainWindow::MainWindow(QWidget *parent)
         showFloatingMessage("已轻度锐化图片，可撤销", 2000);
     });
     ui->set->setGeometry(viewWidth-40,0,viewWidth,40);
+
+    m_aiImageButton = new QPushButton(this);
+    m_aiImageButton->setToolTip("AI 生图：打开文生图窗口，生成图片并替换画布");
+    m_aiImageButton->setIcon(QIcon(":/new/prefix1/MdiRobotImage.svg"));
+    m_aiImageButton->setIconSize(QSize(32, 32));
+    m_aiImageButton->setStyleSheet("QPushButton { background-color:white; border:none; }");
+    m_aiImageButton->setFixedSize(40, 40);
+    // 与 OCR 按钮同列、位于其正上方，图标配色与其它工具栏图标一致。
+    const QPoint ocrTopLeft = ui->ocr->mapTo(this, QPoint(0, 0));
+    m_aiImageButton->move(ocrTopLeft.x(), ocrTopLeft.y() - m_aiImageButton->height() - 12);
+    connect(m_aiImageButton, &QPushButton::clicked, this, &MainWindow::openAiImageDialog);
+
+    // 批量图片翻译回贴控件：内嵌在 OCR 按钮右侧，先把右侧工具组拉宽腾出空间。
+    ui->groupBox_3->setGeometry(ui->groupBox_3->x(), ui->groupBox_3->y(),
+                                340, ui->groupBox_3->height());
+    m_batchTranslateWidget = new BatchImageTranslateWidget(this, ui->groupBox_3);
+    m_batchTranslateWidget->setGeometry(170, 0, 164, 52);
+    m_batchTranslateWidget->show();
+
+    // 文字工具：加在左侧图像工具列顶部，并把原功能按钮网格下移让出空间。
+    // 文字工具：放在图片工具列顶部的一个三层控件（第一层标题按钮、第二层字体、第三层文字属性）。
+    // 先把原图片工具网格整体下移，与文字工具之间留出间隔。
+    ui->groupBox_2->setGeometry(0, 0, 221, 240);
+    ui->gridLayoutWidget_2->move(10, 95);
+
+    m_textToolButton = new QPushButton(QStringLiteral("文字工具"), ui->groupBox_2);
+    m_textToolButton->setCheckable(true);
+    m_textToolButton->setToolTip(QStringLiteral("在图像上添加文字，支持继续输入与文本框缩放"));
+    m_textToolButton->setGeometry(10, 6, 201, 24);
+    m_textToolButton->setStyleSheet("QPushButton { background-color:white; }");
+    connect(m_textToolButton, &QPushButton::clicked, this, &MainWindow::activateTextTool);
+
+    // 第二层（字体）+ 第三层（文字属性）：放在标题按钮下方的方形面板里。
+    m_textPanel = new QGroupBox(ui->groupBox_2);
+    auto *textPanelLayout = new QVBoxLayout(m_textPanel);
+    textPanelLayout->setContentsMargins(6, 2, 6, 2);
+    textPanelLayout->setSpacing(2);
+
+    auto *fontRow = new QHBoxLayout;
+    fontRow->setSpacing(4);
+    fontRow->addWidget(new QLabel(QStringLiteral("字体"), m_textPanel));
+    m_textFontCombo = new QFontComboBox(m_textPanel);
+    m_textFontCombo->setCurrentFont(QFont(QStringLiteral("宋体")));
+    fontRow->addWidget(m_textFontCombo, 1);
+    textPanelLayout->addLayout(fontRow);
+
+    auto *propsRow = new QHBoxLayout;
+    propsRow->setSpacing(4);
+    propsRow->addWidget(new QLabel(QStringLiteral("字号"), m_textPanel));
+    m_textSizeSpin = new QSpinBox(m_textPanel);
+    m_textSizeSpin->setRange(6, 300);
+    m_textSizeSpin->setValue(24);
+    propsRow->addWidget(m_textSizeSpin);
+    m_textBoldCheck = new QCheckBox(QStringLiteral("粗体"), m_textPanel);
+    m_textItalicCheck = new QCheckBox(QStringLiteral("斜体"), m_textPanel);
+    m_textUnderlineCheck = new QCheckBox(QStringLiteral("下划线"), m_textPanel);
+    propsRow->addWidget(m_textBoldCheck);
+    propsRow->addWidget(m_textItalicCheck);
+    propsRow->addWidget(m_textUnderlineCheck);
+    textPanelLayout->addLayout(propsRow);
+
+    m_textPanel->setGeometry(10, 32, 201, 56);
+    m_textPanel->show();
+
+    auto applyTextProps = [this]() {
+        if (!customImage)
+            return;
+        customImage->setTextFont(QFont(m_textFontCombo->currentFont()));
+        customImage->setTextPixelSize(m_textSizeSpin->value());
+        customImage->setTextBold(m_textBoldCheck->isChecked());
+        customImage->setTextItalic(m_textItalicCheck->isChecked());
+        customImage->setTextUnderline(m_textUnderlineCheck->isChecked());
+    };
+    connect(m_textFontCombo, &QFontComboBox::currentFontChanged, this, applyTextProps);
+    connect(m_textSizeSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, applyTextProps);
+    connect(m_textBoldCheck, &QCheckBox::toggled, this, applyTextProps);
+    connect(m_textItalicCheck, &QCheckBox::toggled, this, applyTextProps);
+    connect(m_textUnderlineCheck, &QCheckBox::toggled, this, applyTextProps);
 
     connect(ui->undo, &QAction::triggered, this, [this]() {
         int result = customImage->undoimage();
@@ -997,8 +1141,12 @@ MainWindow::MainWindow(QWidget *parent)
     // 将单选按钮设置为未选中状态
     ui->zero->setChecked(true);
     connect(screenshotTool, &ScreenshotTool::screenshotTaken, this, [this]() {
+        m_folderImages.clear();
+        m_folderImageIndex = -1;
+        filename.clear();
         // 设置 customImage 的图像
         customImage->setimage(this->screenshotTool->getScreenshotImage());
+        updateFolderStatus();
         startPreOcr();
 
         // 将当前窗口弹出并设置为最顶层
@@ -1041,20 +1189,20 @@ MainWindow::MainWindow(QWidget *parent)
     m_translationTargetCombo->setToolTip("选择目标语言；将自动识别 OCR 原文语言");
     m_translationTargetCombo->setCurrentIndex(0);
     viewWidth = this->width(); // 获取窗口的宽度
-    viewHeight = this->height()-260; // 获取窗口的高度
+    viewHeight = this->height()-290; // 获取窗口的高度
 
-    graphicsView->setGeometry(0, 220, viewWidth, viewHeight);
+    graphicsView->setGeometry(0, 250, viewWidth, viewHeight);
     // 设置 text 控件的位置和大小
-    this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight-25);
+    this->text->setGeometry(viewWidth, 250, viewWidth, viewHeight-25);
     updateOcrControlsGeometry();
     // 使用 Lambda 表达式连接按钮的点击事件
     connect(this->close, &QPushButton::clicked, [this]() {
         m_ocrPanelOpen = false;
         ui->ocr->setChecked(false);
         viewWidth=(this->width());
-        this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight-25);
+        this->text->setGeometry(viewWidth, 250, viewWidth, viewHeight-25);
         updateOcrControlsGeometry();
-        graphicsView->setGeometry(0, 220, viewWidth, viewHeight);
+        graphicsView->setGeometry(0, 250, viewWidth, viewHeight);
         qDebug() << "Close button is unchecked.";
         this->get_refresh();
     });
@@ -1125,7 +1273,8 @@ MainWindow::MainWindow(QWidget *parent)
                 return;
             }
             m_pageTranslationWaitingForWorker = true;
-            showFloatingMessage("文字区域已识别，正在加载翻译模型...", 2500);
+            if (!m_pageTranslationSilent)
+                showFloatingMessage("文字区域已识别，正在加载翻译模型...", 2500);
             return;
         }
         sendImageTranslationRequests();
@@ -1239,7 +1388,7 @@ void MainWindow::updateOcrControlsGeometry()
     const int panelWidth = width() - viewWidth;
     const int buttonWidth = qMax(64, qMin(110, (panelWidth - 150) / 4));
     const int comboWidth = qMax(120, panelWidth - 4 * buttonWidth);
-    const int bottom = m_ocrPanelOpen ? 220 + viewHeight - 25 : viewHeight - 25;
+    const int bottom = m_ocrPanelOpen ? 250 + viewHeight - 25 : viewHeight - 25;
 
     if (!m_ocrPanelOpen) {
         const int offscreenX = width() + 10;
@@ -1548,21 +1697,21 @@ void MainWindow::resizeEvent(QResizeEvent *event)
 {
     QMainWindow::resizeEvent(event); // 首先调用基类的resizeEvent函数
 
-    viewHeight = this->height()-260; // 获取窗口的高度
+    viewHeight = this->height()-290; // 获取窗口的高度
 
     if (m_ocrPanelOpen)
     {
         viewWidth=(this->width())/2;
-        this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight-25);
+        this->text->setGeometry(viewWidth, 250, viewWidth, viewHeight-25);
     }
     else
     {
         viewWidth=(this->width());
-        this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight-25);
+        this->text->setGeometry(viewWidth, 250, viewWidth, viewHeight-25);
     }
     updateOcrControlsGeometry();
-    graphicsView->setGeometry(0, 220, viewWidth, viewHeight);
-    
+    graphicsView->setGeometry(0, 250, viewWidth, viewHeight);
+
     // 调整set按钮的位置，使其位于groupBox_3的右边，不被遮盖
     int groupBox3X = ui->groupBox_3->x()+ui->groupBox_3->width();
     int buttonWidth = ui->set->width();
@@ -1574,7 +1723,13 @@ void MainWindow::resizeEvent(QResizeEvent *event)
     int buttonY = 0;
     
     ui->set->setGeometry(buttonX, buttonY, buttonWidth, buttonHeight);
-    
+
+    if (m_aiImageButton) {
+        // AI 生图按钮固定在 OCR 按钮正上方，随 OCR 控件位置保持一致。
+        const QPoint ocrTopLeft = ui->ocr->mapTo(this, QPoint(0, 0));
+        m_aiImageButton->move(ocrTopLeft.x(), ocrTopLeft.y() - m_aiImageButton->height() - 12);
+    }
+
     this->get_refresh();
     customImage->update();
 }
@@ -1598,6 +1753,9 @@ void MainWindow::showEvent(QShowEvent * /*event*/)
         customImage->changefunction(all_my_function::func_painting);
         customImage->changegraphics(basic);
         this->hideBoundary();
+        if (m_textToolButton) {
+            m_textToolButton->setChecked(false);
+        }
         // 可以使用鼠标在scene上画线
         qDebug() << "按钮改变回去";
         ui->painting->setStyleSheet("QPushButton {background-color:QColor(200,200,200);}");
@@ -1683,6 +1841,12 @@ void MainWindow::showEvent(QShowEvent * /*event*/)
 
         // 根据 background_color 设置按钮状态和标题
         ui->pushButton_15->setText(background_color ? "启用" : "禁用");
+
+        // 文字工具激活时，背景色启用状态同步到文字框背景
+        if (m_textToolButton && m_textToolButton->isChecked()) {
+            customImage->setTextBackgroundColor(QColor(ui->spinBox_2->value(), ui->spinBox_3->value(), ui->spinBox_4->value()));
+            customImage->setTextHasBackground(background_color);
+        }
     });
 
     for (int i = 0; i < ui->gridLayout->count(); ++i) {
@@ -1714,6 +1878,8 @@ void MainWindow::showEvent(QShowEvent * /*event*/)
                     qDebug() << graphicsType;
                     customImage->changegraphics(graphicsType);
                     this->hideBoundary();
+                    if (m_textToolButton)
+                        m_textToolButton->setChecked(false);
                 }
             });
         }
@@ -1751,6 +1917,8 @@ void MainWindow::showEvent(QShowEvent * /*event*/)
                     qDebug() << functionType;
                     customImage->changefunction(functionType);
                     this->hideBoundary();
+                    if (m_textToolButton)
+                        m_textToolButton->setChecked(false);
                 }
             });
         }
@@ -1806,6 +1974,16 @@ void MainWindow::updateGraphicsViewColor(QRadioButton* radioButton1,QRadioButton
     ui->horizontalSlider_2->setValue(intgreen);
     ui->horizontalSlider_3->setValue(intblue);
 
+    // 文字工具激活时：编辑前景色 → 文字本身颜色；编辑背景色 → 文字框背景色/启用状态
+    if (m_textToolButton && m_textToolButton->isChecked()) {
+        QColor textCol(ui->spinBox_2->value(), ui->spinBox_3->value(), ui->spinBox_4->value());
+        if (ui->radioButton->isChecked()) {
+            customImage->setTextColor(textCol);
+        } else if (ui->radioButton_2->isChecked()) {
+            customImage->setTextBackgroundColor(textCol);
+            customImage->setTextHasBackground(background_color);
+        }
+    }
 }
 void MainWindow::get_color_signal(const QColor &c)
 {
@@ -1839,6 +2017,15 @@ void MainWindow::get_color_signal(const QColor &c)
             qDebug() << "后景色";
             QColor nonConstColor = c;  // 创建一个非const副本
             customImage->setbackgroundColor(nonConstColor, background_color);
+        }
+    }
+    // 文字工具激活时：编辑前景色 → 文字颜色；编辑背景色 → 文字框背景色/启用状态
+    if (m_textToolButton && m_textToolButton->isChecked()) {
+        if (ui->radioButton->isChecked()) {
+            customImage->setTextColor(c);
+        } else if (ui->radioButton_2->isChecked()) {
+            customImage->setTextBackgroundColor(c);
+            customImage->setTextHasBackground(background_color);
         }
     }
     update();
@@ -1902,42 +2089,226 @@ void MainWindow::startNewDrawingProcess()
 // 在cpp文件中实现openImage
 void MainWindow::openImage()
 {
-    // 询问用户是否保存修改
-    QMessageBox::StandardButton reply = QMessageBox::question(this, "Save Changes", "是否保存修改？",
-                                                              QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
-    if (reply == QMessageBox::Yes) {
-        QString fileFilter = "Image Files (*.png *.jpg *.bmp);;All Files (*)";
-        if (this->filename.isNull()) {
-            this->filename = QFileDialog::getSaveFileName(this, "Save Image", "", fileFilter);
-        }
-
-        if (this->filename.isEmpty()) {
-            QMessageBox::warning(this, "Error", "Failed to save the image.");
-            return;
-        }
-        if (!customImage->getImage().save(this->filename)) {
-            QMessageBox::warning(this, "Error", "Failed to save the image.");
-        } else {
-            QMessageBox::information(this, "Success", "Image saved successfully.");
-        }
-    } else  if(reply==QMessageBox::Cancel){
+    if (!confirmSaveBeforeReplacingImage())
         return;
-    }
+
     QString fileFilter = "Image Files (*.png *.jpg *.bmp);;All Files (*)";
-    this->filename = QFileDialog::getOpenFileName(
+    const QString selectedFile = QFileDialog::getOpenFileName(
         this, "Open Image", "", fileFilter, nullptr,
         QFileDialog::DontUseNativeDialog);
-    if (this->filename.isEmpty()) {
-        QMessageBox::warning(this, "Error", "No file selected.");
+    if (selectedFile.isEmpty())
         return;
-    }
-    QImage Image = QImage(this->filename);
-    if (Image.isNull()) {
+
+    QImage image(selectedFile);
+    if (image.isNull()) {
         QMessageBox::warning(this, "Error", "Failed to load the image.");
     } else {
-        customImage->setimage(Image);
+        m_folderImages.clear();
+        m_folderImageIndex = -1;
+        filename = selectedFile;
+        customImage->setimage(image);
+        updateFolderStatus();
         startPreOcr();
     }
+}
+
+void MainWindow::openAiImageDialog()
+{
+    if (!m_aiImageDialog) {
+        m_aiImageDialog = new AiImageChatDialog(this);
+        connect(m_aiImageDialog, &AiImageChatDialog::imageGenerated, this,
+                [this](const QImage &image) {
+                    m_folderImages.clear();
+                    m_folderImageIndex = -1;
+                    filename.clear();
+                    customImage->setimage(image);
+                    updateFolderStatus();
+                    startPreOcr();
+                    // 生成图已替换画布，同步为下一次图生图的底图。
+                    m_aiImageDialog->setCanvasImage(customImage->getImage());
+                });
+        connect(m_aiImageDialog, &AiImageChatDialog::freeSelectRequested, this,
+                &MainWindow::beginAiFreeSelect);
+        connect(customImage, &QCustomImage::freeSelectFinished, m_aiImageDialog,
+                &AiImageChatDialog::setSelectedRegion);
+    }
+    m_aiImageDialog->setCanvasImage(customImage->getImage());
+    m_aiImageDialog->show();
+    m_aiImageDialog->raise();
+    m_aiImageDialog->activateWindow();
+}
+
+void MainWindow::beginAiFreeSelect()
+{
+    if (!customImage)
+        return;
+    customImage->beginFreeSelect();
+    showFloatingMessage(QStringLiteral("请在画布上拖拽框选要修改的区域"), 3000);
+}
+
+void MainWindow::activateTextTool()
+{
+    if (!customImage)
+        return;
+    const bool active = m_textToolButton->isChecked();
+    if (active) {
+        customImage->changefunction(all_my_function::func_text);
+        customImage->setTextFont(QFont(m_textFontCombo->currentFont()));
+        customImage->setTextPixelSize(m_textSizeSpin->value());
+        customImage->setTextBold(m_textBoldCheck->isChecked());
+        customImage->setTextItalic(m_textItalicCheck->isChecked());
+        customImage->setTextUnderline(m_textUnderlineCheck->isChecked());
+        // 文字工具默认：前景色黑色启用（文字颜色），背景色黑色禁用（文字框透明）
+        foreground_color = true;
+        background_color = false;
+        ui->pushButton_14->setText(QStringLiteral("启用"));
+        ui->pushButton_15->setText(QStringLiteral("禁用"));
+        ui->radioButton->setChecked(true);
+        ui->spinBox_2->setValue(0);
+        ui->spinBox_3->setValue(0);
+        ui->spinBox_4->setValue(0);
+        customImage->setTextColor(QColor(0, 0, 0));
+        customImage->setTextHasBackground(false);
+    } else {
+        customImage->changefunction(all_my_function::func_painting);
+    }
+}
+
+bool MainWindow::confirmSaveBeforeReplacingImage()
+{
+    const QMessageBox::StandardButton reply = QMessageBox::question(
+        this, "Save Changes", "是否保存修改？",
+        QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
+    if (reply == QMessageBox::Cancel)
+        return false;
+    if (reply != QMessageBox::Yes)
+        return true;
+
+    if (filename.isEmpty()) {
+        filename = QFileDialog::getSaveFileName(
+            this, "Save Image", "",
+            "Image Files (*.png *.jpg *.bmp);;All Files (*)");
+    }
+    if (filename.isEmpty()) {
+        QMessageBox::warning(this, "Error", "Failed to save the image.");
+        return false;
+    }
+    if (!customImage->getImage().save(filename)) {
+        QMessageBox::warning(this, "Error", "Failed to save the image.");
+        return false;
+    }
+    return true;
+}
+
+void MainWindow::openImageFolder()
+{
+    const QString folderPath = QFileDialog::getExistingDirectory(
+        this, "Open Image Folder", QString(),
+        QFileDialog::ShowDirsOnly | QFileDialog::DontUseNativeDialog);
+    if (folderPath.isEmpty())
+        return;
+
+    QDir directory(folderPath);
+    const QFileInfoList entries = directory.entryInfoList(
+        QDir::Files | QDir::Readable, QDir::Name | QDir::IgnoreCase);
+    QFileInfoList imageFiles;
+    for (const QFileInfo &entry : entries) {
+        QImageReader reader(entry.filePath());
+        if (reader.canRead())
+            imageFiles.append(entry);
+    }
+    if (imageFiles.isEmpty()) {
+        showFloatingMessage("所选文件夹中没有可读取的图片", 2500);
+        return;
+    }
+
+    QImageReader firstImageReader(imageFiles.first().filePath());
+    const QImage firstImage = firstImageReader.read();
+    if (firstImage.isNull()) {
+        showFloatingMessage("无法读取文件夹中的首张图片", 2500);
+        return;
+    }
+    if (!confirmSaveBeforeReplacingImage())
+        return;
+
+    m_folderImages = imageFiles;
+    m_folderImageIndex = 0;
+    filename = imageFiles.first().filePath();
+    customImage->setimage(firstImage);
+    updateFolderStatus();
+    startPreOcr();
+}
+
+void MainWindow::showFolderImage(int index)
+{
+    if (index < 0 || index >= m_folderImages.size())
+        return;
+
+    const QString imagePath = m_folderImages.at(index).filePath();
+    QImageReader reader(imagePath);
+    const QImage image = reader.read();
+    if (image.isNull()) {
+        qWarning() << "Failed to load image from folder:" << imagePath
+                   << reader.errorString();
+        showFloatingMessage("无法读取图片: " + m_folderImages.at(index).fileName(),
+                            2500);
+        return;
+    }
+
+    m_folderImageIndex = index;
+    filename = imagePath;
+    customImage->setimage(image);
+    updateFolderStatus();
+    startPreOcr();
+}
+
+void MainWindow::updateFolderStatus()
+{
+    if (!folderFileNameLabel || !folderPositionLabel)
+        return;
+
+    const QString fileName = filename.isEmpty()
+                                 ? QString()
+                                 : QFileInfo(filename).fileName();
+    folderFileNameLabel->setText(fileName);
+    folderFileNameLabel->setToolTip(filename);
+    if (m_folderImageIndex >= 0 && !m_folderImages.isEmpty()) {
+        folderPositionLabel->setText(
+            QString("%1 / %2").arg(m_folderImageIndex + 1)
+                .arg(m_folderImages.size()));
+        folderPositionLabel->setToolTip("当前图片在文件夹中的顺序");
+        if (folderSizeLabel) {
+            const QSize sz = QImageReader(m_folderImages.at(m_folderImageIndex).filePath()).size();
+            if (sz.isValid())
+                folderSizeLabel->setText(QString("%1 × %2 px").arg(sz.width()).arg(sz.height()));
+            else
+                folderSizeLabel->clear();
+        }
+    } else {
+        folderPositionLabel->clear();
+        folderPositionLabel->setToolTip(QString());
+        if (folderSizeLabel)
+            folderSizeLabel->clear();
+    }
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if ((watched == graphicsView || watched == graphicsView->viewport())
+        && event->type() == QEvent::Wheel
+        && m_folderImageIndex >= 0 && !m_folderImages.isEmpty()) {
+        auto *wheelEvent = static_cast<QWheelEvent *>(event);
+        int delta = wheelEvent->angleDelta().y();
+        if (delta == 0)
+            delta = wheelEvent->pixelDelta().y();
+        if (delta != 0) {
+            const int direction = delta > 0 ? -1 : 1;
+            showFolderImage(m_folderImageIndex + direction);
+        }
+        wheelEvent->accept();
+        return true;
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 // 在cpp文件中实现exitApp
 void MainWindow::exitApp()
@@ -1983,9 +2354,8 @@ void MainWindow::get_refresh()
  * @param timeout 显示时长（毫秒），超时后自动隐藏
  *
  * 功能说明：
- * - 创建半透明背景的浮动提示框
- * - 根据文本内容自动调整大小
- * - 在窗口中央偏上位置显示
+ * - 使用独立通知窗口显示提示
+ * - 根据文本内容调整窗口大小并在主窗口上方显示
  * - 超时后自动隐藏
  */
 void MainWindow::showFloatingMessage(const QString &message, int timeout) {
@@ -2078,8 +2448,8 @@ void MainWindow::on_ocr_clicked() {
         m_ocrPanelOpen = true;
         ui->ocr->setChecked(true);
         viewWidth = this->width() / 2;
-        graphicsView->setGeometry(0, 220, viewWidth, viewHeight);
-        this->text->setGeometry(viewWidth, 220, viewWidth, viewHeight - 25);
+        graphicsView->setGeometry(0, 250, viewWidth, viewHeight);
+        this->text->setGeometry(viewWidth, 250, viewWidth, viewHeight - 25);
         updateOcrControlsGeometry();
         this->get_refresh();
         customImage->update();
@@ -3052,6 +3422,71 @@ QString MainWindow::runPageTranslationDiagnostics(
     return m_pageTranslationDiagnosticReport;
 }
 
+QStringList MainWindow::currentOcrLanguageCodes() const
+{
+    return m_currentLanguageCodes;
+}
+
+QString MainWindow::currentTranslationTarget() const
+{
+    return m_translationTargetCombo->currentData().toString();
+}
+
+QString MainWindow::translateImageToFile(const QImage &image,
+                                         const QStringList &languageCodes,
+                                         const QString &targetLanguage,
+                                         const QString &outputPath)
+{
+    if (image.isNull())
+        return QStringLiteral("ERROR: 输入图片为空");
+    if (languageCodes.isEmpty())
+        return QStringLiteral("ERROR: 未指定 OCR 语言");
+    if (targetLanguage.isEmpty())
+        return QStringLiteral("ERROR: 未指定译文目标语言");
+    if (outputPath.trimmed().isEmpty())
+        return QStringLiteral("ERROR: 输出图片路径为空");
+    if (m_pageTranslationActive)
+        return QStringLiteral("ERROR: 图片翻译正在处理中");
+
+    m_pageTranslationDiagnostic = true;
+    m_pageTranslationDiagnosticOutputPath = QFileInfo(outputPath).absoluteFilePath();
+    m_pageTranslationDiagnosticReport.clear();
+    m_pageTranslationDiagnosticError.clear();
+    m_pageTranslationSilent = true;
+
+    QEventLoop loop;
+    const QMetaObject::Connection completionConnection =
+        connect(this, &MainWindow::pageTranslationFinished, &loop, &QEventLoop::quit);
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    connect(&timeout, &QTimer::timeout, this, [this]() {
+        if (m_pageTranslationActive)
+            finishImageTranslation("整页翻译超过 5 分钟，已停止等待");
+    });
+
+    beginImageTranslation(image, languageCodes, targetLanguage);
+    if (m_pageTranslationActive) {
+        timeout.start(5 * 60 * 1000);
+        loop.exec();
+    }
+
+    disconnect(completionConnection);
+    m_pageTranslationDiagnostic = false;
+    m_pageTranslationSilent = false;
+    m_pageTranslationDiagnosticOutputPath.clear();
+    if (!m_pageTranslationDiagnosticError.isEmpty()) {
+        return QStringLiteral("ERROR: %1\n%2")
+            .arg(m_pageTranslationDiagnosticError, m_pageTranslationDiagnosticReport);
+    }
+    return m_pageTranslationDiagnosticReport;
+}
+
+void MainWindow::showBatchCompleteNotification()
+{
+    if (m_notificationWindow)
+        m_notificationWindow->showMessage("任务完成", 3000);
+}
+
 void MainWindow::startPreOcr()
 {
     const quint64 version = m_imageVersion;
@@ -3097,16 +3532,24 @@ void MainWindow::applyOcrResult(const QString &recognizedText)
 
 void MainWindow::startImageTranslation()
 {
-    if (m_pageTranslationActive) {
-        showFloatingMessage("图片翻译正在处理中，请稍候...", 1500);
-        return;
-    }
     if (m_translationTargetCombo->currentIndex() <= 0) {
         showFloatingMessage("请先选择译文目标语言", 2000);
         return;
     }
+    beginImageTranslation(customImage->getImage(), m_currentLanguageCodes,
+                          m_translationTargetCombo->currentData().toString());
+}
 
-    m_pageTranslationSource = customImage->getImage();
+void MainWindow::beginImageTranslation(const QImage &source,
+                                       const QStringList &languageCodes,
+                                       const QString &targetLanguage)
+{
+    if (m_pageTranslationActive) {
+        showFloatingMessage("图片翻译正在处理中，请稍候...", 1500);
+        return;
+    }
+
+    m_pageTranslationSource = source;
     m_pageTranslationSource.setDevicePixelRatio(1.0);
     if (m_pageTranslationSource.isNull()) {
         showFloatingMessage("当前没有可处理的图片", 2000);
@@ -3118,16 +3561,18 @@ void MainWindow::startImageTranslation()
     m_pageTranslationRequests.clear();
     m_pageTranslationRegions.clear();
     m_pageTranslationError.clear();
-    m_pageTranslationTarget = m_translationTargetCombo->currentData().toString();
+    m_pageTranslationTarget = targetLanguage;
+    m_pageTranslationLanguageCodes = languageCodes;
     m_pageTranslationImageVersion = m_imageVersion;
     m_applyTranslationButton->setEnabled(false);
 
     const QImage image = m_pageTranslationSource;
-    const QStringList languages = m_currentLanguageCodes;
+    const QStringList languages = m_pageTranslationLanguageCodes;
     m_regionOcrWatcher->setFuture(QtConcurrent::run([this, image, languages]() {
         return performOcrBlocks(image, languages);
     }));
-    showFloatingMessage("正在识别文字区域...", 1500);
+    if (!m_pageTranslationSilent)
+        showFloatingMessage("正在识别文字区域...", 1500);
 }
 
 void MainWindow::sendImageTranslationRequests()
@@ -3146,9 +3591,9 @@ void MainWindow::sendImageTranslationRequests()
         request.insert("id", static_cast<qint64>(requestId));
         request.insert("text", textForTranslation(
                                    m_pageTranslationRegions[i].text,
-                                   m_currentLanguageCodes));
+                                   m_pageTranslationLanguageCodes));
         request.insert("target", m_pageTranslationTarget);
-        const QString sourceLanguage = sourceLanguageForOcr(m_currentLanguageCodes);
+        const QString sourceLanguage = sourceLanguageForOcr(m_pageTranslationLanguageCodes);
         if (!sourceLanguage.isEmpty())
             request.insert("source", sourceLanguage);
         m_pageTranslationRequests.insert(requestId, i);
@@ -3168,7 +3613,8 @@ void MainWindow::sendImageTranslationRequests()
             finishImageTranslation(m_pageTranslationError);
         return;
     }
-    showFloatingMessage("正在逐块翻译...", 1500);
+    if (!m_pageTranslationSilent)
+        showFloatingMessage("正在逐块翻译...", 1500);
 }
 
 void MainWindow::startImageInpainting()
@@ -3196,7 +3642,8 @@ void MainWindow::startImageInpainting()
             return QImage();
         return inpainter.inpaint(source, mask);
     }));
-    showFloatingMessage("正在修复原文字背景...", 2000);
+    if (!m_pageTranslationSilent)
+        showFloatingMessage("正在修复原文字背景...", 2000);
 }
 
 void MainWindow::showTranslatedImagePreview(const QImage &image)
@@ -3389,7 +3836,7 @@ void MainWindow::finishImageTranslation(const QString &errorMessage)
     m_applyTranslationButton->setEnabled(true);
     if (m_pageTranslationDiagnostic && !errorMessage.isEmpty())
         m_pageTranslationDiagnosticError = errorMessage;
-    if (!errorMessage.isEmpty())
+    if (!errorMessage.isEmpty() && !m_pageTranslationSilent)
         showFloatingMessage(errorMessage, 3500);
     emit pageTranslationFinished();
 }

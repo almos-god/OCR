@@ -69,23 +69,32 @@ int main(int argc, char *argv[])
     a.setApplicationName("DrawingPadPro");
 
     QtMessageHandlerGuard messageHandlerGuard;
-    const QString logDirectory =
-        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (logDirectory.isEmpty() || !QDir().mkpath(logDirectory)) {
-        std::cerr << "Unable to create the application log directory" << std::endl;
-    } else {
-        const QString logFilePath =
-            QDir(logDirectory).filePath("application.log");
-        std::string logError;
-        auto &logger = CSFastNet::Utils::Logger::Instance();
-        if (!logger.Initialize(logFilePath.toUtf8().toStdString(), false,
-                               &logError)) {
+    const QString localLogPath =
+        QDir(QCoreApplication::applicationDirPath()).filePath("application.log");
+    QString activeLogPath = localLogPath;
+    std::string logError;
+    auto &logger = CSFastNet::Utils::Logger::Instance();
+    if (!logger.Initialize(localLogPath.toUtf8().toStdString(), false,
+                           &logError)) {
+        activeLogPath.clear();
+        const QString logDirectory =
+            QStandardPaths::writableLocation(
+                QStandardPaths::AppLocalDataLocation);
+        if (logDirectory.isEmpty() || !QDir().mkpath(logDirectory)) {
             std::cerr << logError << std::endl;
         } else {
-            messageHandlerGuard.install();
-            logger.Info("Application log: "
-                        + logFilePath.toUtf8().toStdString());
+            activeLogPath = QDir(logDirectory).filePath("application.log");
+            if (!logger.Initialize(activeLogPath.toUtf8().toStdString(),
+                                   false, &logError)) {
+                std::cerr << logError << std::endl;
+                activeLogPath.clear();
+            }
         }
+    }
+    if (!activeLogPath.isEmpty()) {
+        messageHandlerGuard.install();
+        logger.Info("Application log: "
+                    + activeLogPath.toUtf8().toStdString());
     }
 
     const QStringList arguments = a.arguments();

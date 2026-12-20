@@ -6,7 +6,7 @@
 
 // Function enum
 enum all_my_function {
-    func_painting, func_size, func_color_extractor, func_my_erase, func_fill, func_crop, func_expansion, func_right_rotation, func_left_rotation, func_flip_vertically, func_flip_horizontally
+    func_painting, func_size, func_color_extractor, func_my_erase, func_fill, func_crop, func_expansion, func_right_rotation, func_left_rotation, func_flip_vertically, func_flip_horizontally, func_text, func_ai_free_select
 };
 
 // Graphics enum
@@ -28,7 +28,9 @@ static const QHash<all_my_function, QString> functionEnumToStringMap = {
     {func_right_rotation, "right_rotation"},
     {func_left_rotation, "left_rotation"},
     {func_flip_vertically, "flip_vertically"},
-    {func_flip_horizontally, "flip_horizontally"}
+    {func_flip_horizontally, "flip_horizontally"},
+    {func_text, "text"},
+    {func_ai_free_select, "ai_free_select"}
 };
 
 static const QHash<all_my_graphics, QString> graphicsEnumToStringMap = {
@@ -67,7 +69,9 @@ static const QHash<QString, all_my_function> functionStringToEnumMap = {
     {"right_rotation", func_right_rotation},
     {"left_rotation", func_left_rotation},
     {"flip_vertically", func_flip_vertically},
-    {"flip_horizontally", func_flip_horizontally}
+    {"flip_horizontally", func_flip_horizontally},
+    {"text", func_text},
+    {"ai_free_select", func_ai_free_select}
 };
 
 static const QHash<QString, all_my_graphics> graphicsStringToEnumMap = {

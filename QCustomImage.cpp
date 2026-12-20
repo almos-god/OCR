@@ -2,6 +2,8 @@
 #include "lama_inpainter.h"
 #include <QDebug>
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <QInputMethod>
 #include <QtConcurrent/QtConcurrent>
 #include <QGraphicsScene>
 
@@ -40,6 +42,14 @@ QCustomImage::QCustomImage(int width, int height)
     right_line.setLine(rect.right() + offset, rect.top(), rect.right() + offset, rect.bottom());
 
     expand=true;
+
+    // 文字工具需要接收键盘事件（打字、回车换行）与输入法事件（中文输入）
+    setFlag(QGraphicsItem::ItemIsFocusable, true);
+    setFlag(QGraphicsItem::ItemAcceptsInputMethod, true);
+
+    textFont = QFont(QStringLiteral("宋体"));
+    textFont.setPixelSize(24);
+    textColor = QColor(0, 0, 0);
 
     // Initialize the graphics and function maps
     initializeGraphicsFunctionMap();
@@ -83,6 +93,8 @@ QCustomImage::QCustomImage(int width, int height)
         functionFunctionMap[all_my_function::func_my_erase] = &QCustomImage::my_erase;
         functionFunctionMap[all_my_function::func_fill] = &QCustomImage::fill;
         functionFunctionMap[all_my_function::func_crop] = &QCustomImage::crop;
+        functionFunctionMap[all_my_function::func_text] = &QCustomImage::text_tool;
+        functionFunctionMap[all_my_function::func_ai_free_select] = &QCustomImage::ai_free_select;
     }
 
     //添加新文件
@@ -163,6 +175,9 @@ QCustomImage::QCustomImage(int width, int height)
             eraseMask = QImage();
             eraseMaskHasContent = false;
         }
+        if (function != all_my_function::func_text) {
+            activeTextIndex = -1;
+        }
         if(this->function1==all_my_function::func_size)
         {
             size();
@@ -224,6 +239,9 @@ QCustomImage::QCustomImage(int width, int height)
     {
         newimage.setDevicePixelRatio(1.0);
         prepareGeometryChange();
+        // 切换图片时清空上一张图片的文字框，避免旧文字残留在新图上
+        textItems.clear();
+        activeTextIndex = -1;
         this->originalImage = newimage;
         buffer.clear();
         now=0;
@@ -1892,6 +1910,247 @@ QCustomImage::QCustomImage(int width, int height)
             }
         }
     }
+    void QCustomImage::beginFreeSelect()
+    {
+        function1 = all_my_function::func_ai_free_select;
+        r.setTopLeft(QPoint(1000, 1000));
+        r.setWidth(0);
+        r.setHeight(0);
+        update();
+    }
+    void QCustomImage::ai_free_select(QGraphicsSceneMouseEvent *event, int mouse)
+    {
+        if (mouse == 1) {
+            QPointF k = event->pos();
+            r.setTopLeft(QPoint(k.rx(), k.ry()));
+            r.setWidth(0);
+            r.setHeight(0);
+        } else if (mouse == 2) {
+            QPointF currentMousePos = event->pos();
+            r.setWidth(static_cast<int>(currentMousePos.x() - r.x()));
+            r.setHeight(static_cast<int>(currentMousePos.y() - r.y()));
+        } else if (mouse == 3) {
+            QRect sceneRect = r.normalized();
+            // 转换到原始图像坐标
+            QRect region(qRound(sceneRect.x() / image_factor),
+                         qRound(sceneRect.y() / image_factor),
+                         qRound(sceneRect.width() / image_factor),
+                         qRound(sceneRect.height() / image_factor));
+            region = region.intersected(QRect(0, 0, originalImage.width(), originalImage.height()));
+            r.setTopLeft(QPoint(1000, 1000));
+            r.setWidth(0);
+            r.setHeight(0);
+            function1 = all_my_function::func_painting;
+            update();
+            if (!region.isEmpty())
+                emit freeSelectFinished(region);
+        }
+    }
+    void QCustomImage::text_tool(QGraphicsSceneMouseEvent *event, int mouse)
+    {
+        QPointF orig = event->pos() / image_factor;
+        if (mouse == 1) {
+            const qreal handleSize = 12.0 / image_factor; // 12 屏幕像素的手柄命中区域
+            int hit = -1;
+            // 1) 优先命中右下角缩放手柄（含手柄外侧），避免被当成点击空白而新建
+            for (int i = textItems.size() - 1; i >= 0; --i) {
+                if (textItems.at(i).hitHandle(orig, handleSize)) {
+                    hit = i;
+                    break;
+                }
+            }
+            // 2) 命中已有文本框内部
+            if (hit < 0) {
+                for (int i = textItems.size() - 1; i >= 0; --i) {
+                    if (textItems.at(i).contains(orig)) {
+                        hit = i;
+                        break;
+                    }
+                }
+            }
+            if (hit >= 0) {
+                activeTextIndex = hit;
+                textItems[activeTextIndex].handlePress(orig, handleSize);
+            } else if (activeTextIndex >= 0) {
+                // 3) 点击空白处：结束当前文本框的编辑，把文字烘焙（固化）到图像上
+                bakeActiveTextItem();
+                return;
+            } else {
+                // 4) 没有正在编辑的文本框时，才在空白处新建一个空文本框
+                TextItem item(orig, textFont, textColor);
+                item.setBackgroundColor(textBackgroundColor);
+                item.setHasBackground(textHasBackground);
+                textItems.append(item);
+                activeTextIndex = textItems.size() - 1;
+                textItems[activeTextIndex].handlePress(orig, handleSize);
+            }
+            setFocus(Qt::MouseFocusReason);
+            // 重置输入法，避免上次输入残留的 preedit 状态影响本次输入
+            if (QGuiApplication::inputMethod())
+                QGuiApplication::inputMethod()->reset();
+            // 让承载画布 QGraphicsView 获得键盘焦点，否则后续打字/回车收不到按键事件。
+            if (scene()) {
+                const QList<QGraphicsView *> views = scene()->views();
+                for (QGraphicsView *v : views) {
+                    if (v) {
+                        v->setFocusPolicy(Qt::StrongFocus);
+                        v->setFocus(Qt::MouseFocusReason);
+                    }
+                }
+            }
+            update();
+        } else if (mouse == 2) {
+            if (activeTextIndex >= 0 && activeTextIndex < textItems.size()) {
+                if (textItems[activeTextIndex].handleMove(orig))
+                    update();
+            }
+        } else if (mouse == 3) {
+            // 释放鼠标，结束拖拽/缩放
+            if (activeTextIndex >= 0 && activeTextIndex < textItems.size())
+                textItems[activeTextIndex].handleRelease();
+        }
+    }
+    void QCustomImage::setTextFont(const QFont &font)
+    {
+        textFont = font;
+        if (activeTextIndex >= 0 && activeTextIndex < textItems.size())
+            textItems[activeTextIndex].setFont(font);
+        update();
+    }
+    void QCustomImage::setTextPixelSize(int size)
+    {
+        textFont.setPixelSize(size);
+        if (activeTextIndex >= 0 && activeTextIndex < textItems.size()) {
+            QFont f = textItems[activeTextIndex].font();
+            f.setPixelSize(size);
+            textItems[activeTextIndex].setFont(f);
+        }
+        update();
+    }
+    void QCustomImage::setTextColor(const QColor &color)
+    {
+        textColor = color;
+        if (activeTextIndex >= 0 && activeTextIndex < textItems.size())
+            textItems[activeTextIndex].setColor(color);
+        update();
+    }
+    void QCustomImage::setTextBackgroundColor(const QColor &color)
+    {
+        textBackgroundColor = color;
+        if (activeTextIndex >= 0 && activeTextIndex < textItems.size())
+            textItems[activeTextIndex].setBackgroundColor(color);
+        update();
+    }
+    void QCustomImage::setTextHasBackground(bool on)
+    {
+        textHasBackground = on;
+        if (activeTextIndex >= 0 && activeTextIndex < textItems.size())
+            textItems[activeTextIndex].setHasBackground(on);
+        update();
+    }
+    void QCustomImage::bakeActiveTextItem()
+    {
+        if (activeTextIndex < 0 || activeTextIndex >= textItems.size())
+            return;
+
+        const TextItem item = textItems.at(activeTextIndex);
+        textItems.removeAt(activeTextIndex);
+        activeTextIndex = -1;
+
+        // 空文本框直接丢弃，不烘焙
+        if (!item.text().isEmpty()) {
+            QPainter p(&originalImage);
+            item.paintText(&p);
+            p.end();
+            // 重新缩放显示图，让烘焙后的文字立即显示
+            const int scaledWidth = static_cast<int>(width * image_factor);
+            const int scaledHeight = static_cast<int>(height * image_factor);
+            image = originalImage.scaled(scaledWidth, scaledHeight,
+                                         Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        }
+        update();
+    }
+    void QCustomImage::setTextBold(bool bold)
+    {
+        textFont.setBold(bold);
+        if (activeTextIndex >= 0 && activeTextIndex < textItems.size()) {
+            QFont f = textItems[activeTextIndex].font();
+            f.setBold(bold);
+            textItems[activeTextIndex].setFont(f);
+        }
+        update();
+    }
+    void QCustomImage::setTextItalic(bool italic)
+    {
+        textFont.setItalic(italic);
+        if (activeTextIndex >= 0 && activeTextIndex < textItems.size()) {
+            QFont f = textItems[activeTextIndex].font();
+            f.setItalic(italic);
+            textItems[activeTextIndex].setFont(f);
+        }
+        update();
+    }
+    void QCustomImage::setTextUnderline(bool underline)
+    {
+        textFont.setUnderline(underline);
+        if (activeTextIndex >= 0 && activeTextIndex < textItems.size()) {
+            QFont f = textItems[activeTextIndex].font();
+            f.setUnderline(underline);
+            textItems[activeTextIndex].setFont(f);
+        }
+        update();
+    }
+    void QCustomImage::keyPressEvent(QKeyEvent *event)
+    {
+        if (function1 != all_my_function::func_text) {
+            QGraphicsObject::keyPressEvent(event);
+            return;
+        }
+        if (event->key() == Qt::Key_Escape) {
+            activeTextIndex = -1;
+            update();
+            return;
+        }
+        if (activeTextIndex < 0 || activeTextIndex >= textItems.size()) {
+            QGraphicsObject::keyPressEvent(event);
+            return;
+        }
+        if (textItems[activeTextIndex].handleKeyEvent(event))
+            update();
+        else
+            QGraphicsObject::keyPressEvent(event);
+    }
+    void QCustomImage::inputMethodEvent(QInputMethodEvent *event)
+    {
+        if (function1 != all_my_function::func_text ||
+            activeTextIndex < 0 || activeTextIndex >= textItems.size()) {
+            event->ignore();
+            return;
+        }
+        if (textItems[activeTextIndex].handleInputMethodEvent(event))
+            update();
+        event->accept();
+    }
+    QVariant QCustomImage::inputMethodQuery(Qt::InputMethodQuery query) const
+    {
+        if (function1 == all_my_function::func_text &&
+            activeTextIndex >= 0 && activeTextIndex < textItems.size()) {
+            const TextItem &item = textItems.at(activeTextIndex);
+            switch (query) {
+            case Qt::ImCursorRectangle:
+                return item.cursorRect(image_factor);
+            case Qt::ImCursorPosition:
+                return item.cursorPos();
+            case Qt::ImSurroundingText:
+                return item.text();
+            case Qt::ImCurrentSelection:
+                return QString();
+            default:
+                break;
+            }
+        }
+        return QGraphicsObject::inputMethodQuery(query);
+    }
     void QCustomImage::right_rotation()
     {
         // 创建一个 45 度的旋转变换
@@ -2041,7 +2300,14 @@ QCustomImage::QCustomImage(int width, int height)
     }
     QImage QCustomImage::getImage() const
     {
-        return originalImage;
+        QImage result = originalImage;
+        if (!textItems.isEmpty()) {
+            QPainter p(&result);
+            for (const TextItem &item : textItems)
+                item.paintText(&p);
+            p.end();
+        }
+        return result;
     }
     QPainterPath QCustomImage::shape() const {
         QPainterPath path;
@@ -2126,6 +2392,15 @@ QCustomImage::QCustomImage(int width, int height)
             // 计算缩放后的矩形
             QRect scaledRect(r.x(), r.y(), static_cast<int>(r.width()), static_cast<int>(r.height()));
             offscreenPainter.drawRect(scaledRect);
+        }
+
+        // 绘制文字工具的文字对象（以原始图像坐标存储，按 image_factor 缩放显示）
+        if (!textItems.isEmpty()) {
+            offscreenPainter.save();
+            offscreenPainter.scale(image_factor, image_factor);
+            for (int i = 0; i < textItems.size(); ++i)
+                textItems.at(i).paint(&offscreenPainter, i == activeTextIndex);
+            offscreenPainter.restore();
         }
 
         // 完成离屏缓冲绘图

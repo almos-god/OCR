@@ -16,6 +16,7 @@ moc_predefs.h
 # qmake generated
 Makefile
 .qmake.stash
+/application.log
 
 # 可执行文件与构建拷贝产物（原地构建时由 post-link 生成）
 drawing
@@ -24,3 +25,6 @@ plugins/
 
 # LaMa 测试产物
 models/test_*.png
+
+# 本地 AI 配置（可能包含 API Key，不应提交）
+ai_image_config.bin

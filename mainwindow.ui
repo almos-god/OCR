@@ -1685,6 +1685,7 @@
     </property>
     <addaction name="new_window"/>
     <addaction name="open_file"/>
+    <addaction name="open_folder"/>
     <addaction name="save"/>
     <addaction name="save_as_anothing_file"/>
     <addaction name="exit"/>
@@ -1710,6 +1711,15 @@
    </property>
    <property name="text">
     <string>open file</string>
+   </property>
+  </action>
+  <action name="open_folder">
+   <property name="icon">
+    <iconset resource="icon/icon.qrc">
+     <normaloff>:/new/prefix1/OpenFolderImages.svg</normaloff>:/new/prefix1/OpenFolderImages.svg</iconset>
+   </property>
+   <property name="text">
+    <string>open folder</string>
    </property>
   </action>
   <action name="save">

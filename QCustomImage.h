@@ -3,6 +3,10 @@
 
 #include <QImage>
 #include <QColor>
+#include <QFont>
+#include <QKeyEvent>
+#include <QInputMethodEvent>
+#include <QVariant>
 #include <QPainter>
 #include <QGraphicsObject>
 #include <QGraphicsSceneMouseEvent>
@@ -21,6 +25,7 @@
 #include <iostream>
 #include <map>
 #include "enum_mappings.h"
+#include "text_item.h"
 
 class QCustomImage : public QGraphicsObject
 {
@@ -48,6 +53,21 @@ public:
     void applyEditedImage(const QImage &newimage);
     static QImage sharpenImage(const QImage &source);
     void doScaling(qreal factor);
+
+    // 自由选框（AI 图生图局部修改）
+    void beginFreeSelect();
+
+    // 文字工具属性
+    void setTextFont(const QFont &font);
+    void setTextPixelSize(int size);
+    void setTextColor(const QColor &color);
+    void setTextBackgroundColor(const QColor &color);
+    void setTextHasBackground(bool on);
+    // 把当前激活文本框的文字烘焙（固化）到图像像素并移除该文本框
+    void bakeActiveTextItem();
+    void setTextBold(bool bold);
+    void setTextItalic(bool italic);
+    void setTextUnderline(bool underline);
 
     // 图形绘制方法
     void painting_basic(QGraphicsSceneMouseEvent *event, int mouse);
@@ -78,6 +98,8 @@ public:
     void my_erase(QGraphicsSceneMouseEvent *event, int mouse);
     void fill(QGraphicsSceneMouseEvent *event, int mouse);
     void crop(QGraphicsSceneMouseEvent *event, int mouse);
+    void ai_free_select(QGraphicsSceneMouseEvent *event, int mouse);
+    void text_tool(QGraphicsSceneMouseEvent *event, int mouse);
     void right_rotation();
     void left_rotation();
     void flip_vertically();
@@ -111,11 +133,15 @@ public:
 signals:
     void change_color_signals(const QColor& c);
     void refresh_signals();
+    void freeSelectFinished(const QRect &region);
 
 protected:
     void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
     void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
     void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void inputMethodEvent(QInputMethodEvent *event) override;
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
 
 private:
     // 显示图像
@@ -176,6 +202,14 @@ private:
     qreal left_move_component = 0;
     qreal right_move_component = 0;
     int selectedLine = 0;
+
+    // 文字工具
+    QVector<TextItem> textItems;
+    int activeTextIndex = -1;
+    QFont textFont;
+    QColor textColor;
+    QColor textBackgroundColor = QColor(0, 0, 0);
+    bool textHasBackground = false;
 
     // 初始化函数
     void initializeGraphicsFunctionMap();

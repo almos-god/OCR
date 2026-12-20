@@ -26,7 +26,11 @@ SOURCES += \
     screenshottool.cpp \
     size_dialog.cpp \
     language_selection_dialog.cpp \
-    lama_inpainter.cpp
+    lama_inpainter.cpp \
+    text_to_image_agent.cpp \
+    ai_image_chat_dialog.cpp \
+    batch_image_translate_widget.cpp \
+    text_item.cpp
 
 HEADERS += \
     QCustomImage.h \
@@ -38,7 +42,11 @@ HEADERS += \
     enum_mappings.h \
     language_selection_dialog.h \
     tessdata_utils.h \
-    lama_inpainter.h
+    lama_inpainter.h \
+    text_to_image_agent.h \
+    ai_image_chat_dialog.h \
+    batch_image_translate_widget.h \
+    text_item.h
 
 # LaMa 图像修复依赖的 ONNX Runtime（头文件已随工程放置，各平台均能定位）
 INCLUDEPATH += $$PWD/third_party/onnxruntime/include
@@ -76,7 +84,7 @@ unix:!win32:!freebsd {
     QMAKE_POST_LINK += $$quote(sh "$$PWD/scripts/copy-tessdata.sh" "$$OUT_PWD" && cp -f "$$PWD/scripts/run-drawing.sh" "$$OUT_PWD/run-drawing.sh" && chmod +x "$$OUT_PWD/run-drawing.sh")
     linux {
         # LaMa 图像修复：链接 ONNX Runtime，并把模型与动态库拷贝到输出目录
-        LIBS += -L$$PWD/third_party/onnxruntime/lib -lonnxruntime
+        LIBS += -L$$PWD/third_party/onnxruntime/lib -lonnxruntime -lwebp
         QMAKE_LFLAGS += -Wl,-rpath,\\\$$ORIGIN/lib
 
         QMAKE_POST_LINK += $$quote( && sh "$$PWD/scripts/copy-qt-svg-runtime.sh" "$$OUT_PWD" "$$[QT_INSTALL_LIBS]" "$$[QT_INSTALL_PLUGINS]")
