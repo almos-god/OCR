@@ -249,6 +249,10 @@ private:
     bool translateUiTexts(const QStringList &sources, const QString &targetCode,
                           QMap<QString, QString> &translations,
                           QString &errorMessage);
+    // 通知窗口消息：收集待翻译文案并按当前界面语言翻译显示
+    static QStringList uiNotificationSourceTexts();
+    QString translateNotificationText(const QString &message) const;
+    QHash<QString, QString> m_notificationTranslations;
     // 界面翻译前保存的原始中文文本，用于重复切换语言
     QHash<QObject *, QString> m_uiOriginalTexts;
     QHash<QObject *, QStringList> m_uiOriginalComboItems;

@@ -2387,12 +2387,76 @@ void MainWindow::get_refresh()
  * - 根据文本内容调整窗口大小并在主窗口上方显示
  * - 超时后自动隐藏
  */
+QStringList MainWindow::uiNotificationSourceTexts()
+{
+    return QStringList{
+        "图片处理失败",
+        "已轻度锐化图片，可撤销",
+        "文字区域已识别，正在加载翻译模型...",
+        "翻译组件未能启动，请重新构建并打包翻译依赖",
+        "翻译组件已退出，请检查翻译模型和运行库",
+        "翻译模型或原生运行库缺失，请重新构建并打包翻译依赖",
+        "正在加载离线翻译模型并翻译...",
+        "没有可翻译的文字段落",
+        "翻译模型初始化失败",
+        "翻译完成",
+        "翻译失败",
+        "翻译结果为空",
+        "请在画布上拖拽框选要修改的区域",
+        "所选文件夹中没有可读取的图片",
+        "无法读取文件夹中的首张图片",
+        "无法读取图片:",
+        "已选择语言:",
+        "正在识别，请稍候...",
+        "正在识别中，请稍候...",
+        "识别失败：图像为空",
+        "OCR 执行失败，请检查语言数据或图像",
+        "不支持的语言",
+        "界面文字已切换为中文",
+        "界面文字翻译失败",
+        "界面语言已切换",
+        "任务完成",
+        "识别完成",
+        "未识别到文字，请尝试提高图片清晰度",
+        "请先选择译文目标语言",
+        "图片翻译正在处理中，请稍候...",
+        "当前没有可处理的图片",
+        "正在识别文字区域...",
+        "正在逐块翻译...",
+        "正在修复原文字背景..."
+    };
+}
+
+QString MainWindow::translateNotificationText(const QString &message) const
+{
+    if (m_notificationTranslations.isEmpty())
+        return message;
+    const auto exact = m_notificationTranslations.constFind(message);
+    if (exact != m_notificationTranslations.constEnd())
+        return exact.value();
+    // 动态消息按前缀匹配（例如 "无法读取图片: xxx"）
+    QString bestSource;
+    QString bestTranslation;
+    for (auto it = m_notificationTranslations.constBegin();
+         it != m_notificationTranslations.constEnd(); ++it) {
+        if (!it.key().endsWith(QLatin1Char(':')))
+            continue;
+        if (message.startsWith(it.key()) && it.key().size() > bestSource.size()) {
+            bestSource = it.key();
+            bestTranslation = it.value();
+        }
+    }
+    if (!bestSource.isEmpty())
+        return bestTranslation + message.mid(bestSource.size());
+    return message;
+}
+
 void MainWindow::showFloatingMessage(const QString &message, int timeout) {
     if (!m_notificationWindow) {
         qWarning() << "Cannot show a notification before it is initialized";
         return;
     }
-    m_notificationWindow->showMessage(message, timeout);
+    m_notificationWindow->showMessage(translateNotificationText(message), timeout);
 }
 
 bool MainWindow::initializeTesseract(const QStringList &languageCodes, QString &errorMessage)
@@ -3718,6 +3782,7 @@ void MainWindow::applyUiTranslation(const QString &languageCode)
 
     // 目标语言为中文：恢复原始中文界面
     if (targetCode == QLatin1String("zho_Hans")) {
+        m_notificationTranslations.clear();
         setWindowTitle(m_uiOriginalTitle);
         for (auto it = m_uiOriginalTexts.constBegin();
              it != m_uiOriginalTexts.constEnd(); ++it) {
@@ -3757,6 +3822,9 @@ void MainWindow::applyUiTranslation(const QString &languageCode)
         for (const QString &text : it.value())
             addSource(text);
     }
+    const QStringList notificationTexts = uiNotificationSourceTexts();
+    for (const QString &text : notificationTexts)
+        addSource(text);
     if (sources.isEmpty())
         return;
 
@@ -3795,6 +3863,16 @@ void MainWindow::applyUiTranslation(const QString &languageCode)
                 combo->setItemText(i, translated(it.value().at(i)));
         }
     }
+
+    // 通知窗口消息的译文映射
+    m_notificationTranslations.clear();
+    for (const QString &text : notificationTexts) {
+        const QString key = text.trimmed();
+        const QString result = translations.value(key).trimmed();
+        if (!result.isEmpty())
+            m_notificationTranslations.insert(key, result);
+    }
+
     showFloatingMessage("界面语言已切换", 2000);
 }
 
@@ -3860,7 +3938,7 @@ QString MainWindow::translateImageToFile(const QImage &image,
 void MainWindow::showBatchCompleteNotification()
 {
     if (m_notificationWindow)
-        m_notificationWindow->showMessage("任务完成", 3000);
+        showFloatingMessage("任务完成", 3000);
 }
 
 void MainWindow::startPreOcr()

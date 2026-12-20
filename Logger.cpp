@@ -1,8 +1,10 @@
 #include "Logger.hpp"
 #include <ctime>
 #include <exception>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 
 namespace CSFastNet {
 namespace Utils {
@@ -110,6 +112,36 @@ void Logger::Stop() {
     }
 }
 
+void Logger::TrimLogFile() {
+    m_logFile.flush();
+    m_logFile.close();
+
+    std::ifstream input(m_logFilePath, std::ios::binary);
+    if (!input.is_open()) {
+        m_logFile.open(m_logFilePath, std::ios::out | std::ios::app);
+        return;
+    }
+    std::string content((std::istreambuf_iterator<char>(input)),
+                        std::istreambuf_iterator<char>());
+    input.close();
+
+    if (content.size() > MaxLogFileSize) {
+        // 一次多裁掉 TrimChunkSize，后续攒满再裁，避免每写一行都重写整个文件
+        const std::size_t keep = MaxLogFileSize - TrimChunkSize;
+        const std::size_t target = content.size() - keep;
+        const std::size_t newlinePos = content.find('\n', target);
+        const std::size_t cutPos =
+            newlinePos == std::string::npos ? content.size() : newlinePos + 1;
+        content.erase(0, cutPos);
+    }
+
+    std::ofstream output(m_logFilePath, std::ios::binary | std::ios::trunc);
+    output.write(content.data(), static_cast<std::streamsize>(content.size()));
+    output.close();
+
+    m_logFile.open(m_logFilePath, std::ios::out | std::ios::app);
+}
+
 void Logger::WorkerThread() {
     while (true) {
         LogEntry entry;
@@ -170,6 +202,15 @@ void Logger::WorkerThread() {
                 // 仅当队列中攒下的日志全部处理完毕时才刷盘，平衡速度与可靠性
                 if (isQueueEmpty) {
                     m_logFile.flush();
+                }
+
+                // 检查日志文件大小，超过上限时丢弃最早的日志行
+                m_logFile.flush();
+                std::error_code sizeError;
+                const auto fileSize =
+                    std::filesystem::file_size(m_logFilePath, sizeError);
+                if (!sizeError && fileSize > MaxLogFileSize) {
+                    TrimLogFile();
                 }
             }
 

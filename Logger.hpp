@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <queue>
@@ -49,6 +50,12 @@ private:
     Logger();
 
     void WorkerThread();
+    void TrimLogFile();
+
+    // 日志文件最大 1000 KB，超出后保留最新内容、覆盖最早的内容
+    static constexpr std::uintmax_t MaxLogFileSize = 1000ULL * 1024ULL;
+    // 超过上限后继续写入的缓冲量，攒够后再裁剪，避免每写一行都重写整个文件
+    static constexpr std::uintmax_t TrimChunkSize = 64ULL * 1024ULL;
 
     struct LogEntry {
         std::chrono::system_clock::time_point timestamp;
