@@ -69,7 +69,6 @@ int main(int argc, char *argv[])
     QApplication a(argc, argv);
     a.setOrganizationName("OCR");
     a.setApplicationName("图像文字转换器");
-    a.setApplicationDisplayName(QStringLiteral("图像文字转换器"));
 
     QtMessageHandlerGuard messageHandlerGuard;
     const QString localLogPath =
