@@ -879,9 +879,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 创建状态栏
     QStatusBar *statusBar = new QStatusBar(this);
-    statusBar->setFixedHeight(30); // 固定高度，避免按钮把底部边框撑高
 
-    // 左侧文件夹信息区：文件名、序号、像素尺寸、上一张/下一张，按比例平均分配
+    // 左侧文件夹信息区：文件名、序号、像素尺寸、上一张/下一张，在左侧空间平均分配
+    // （右侧 valueLabel/slider 保持原有添加方式与位置，不做改动）
     QWidget *folderInfoWidget = new QWidget(this);
     QHBoxLayout *folderInfoLayout = new QHBoxLayout(folderInfoWidget);
     folderInfoLayout->setContentsMargins(4, 0, 4, 0);
@@ -905,19 +905,20 @@ MainWindow::MainWindow(QWidget *parent)
         "  border: 1px solid #c8c8c8;"
         "  border-radius: 3px;"
         "  background: transparent;"
-        "  padding: 0px 8px;"
+        "  padding: 0px 6px;"
         "}"
         "QPushButton:hover { background: #eef2f7; border-color: #8ab4e8; }"
         "QPushButton:pressed { background: #dce6f5; }"
         "QPushButton:disabled { color: #aaaaaa; border-color: #e6e6e6; }");
     for (QPushButton *btn : {folderPrevButton, folderNextButton}) {
         btn->setFlat(true);
-        btn->setFixedSize(60, 22);
+        btn->setFixedHeight(20); // 不高于标签，避免把状态栏撑高
+        btn->setFixedWidth(60);
         btn->setStyleSheet(flatBtnStyle);
         btn->setFocusPolicy(Qt::NoFocus);
     }
 
-    folderInfoLayout->addWidget(folderFileNameLabel, 2);
+    folderInfoLayout->addWidget(folderFileNameLabel, 1);
     folderInfoLayout->addWidget(folderPositionLabel, 1);
     folderInfoLayout->addWidget(folderSizeLabel, 1);
     folderInfoLayout->addWidget(folderPrevButton, 0);
