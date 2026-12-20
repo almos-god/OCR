@@ -30,6 +30,8 @@ public:
     QString selectedLanguageCode() const;
     // 兼容旧接口，设置选中的语言代码
     void setSelectedLanguageCode(const QString &code);
+    // 界面语言：选中的单一语言代码（空表示未选择）
+    QString selectedUiLanguageCode() const;
 
 private slots:
     // 处理确定按钮点击
@@ -50,6 +52,9 @@ private:
     QStringList m_selectedLanguageCodes;
     // 语言列表视图
     QListWidget *m_languageListWidget;
+    // 界面语言列表视图（单选）
+    QListWidget *m_uiLanguageListWidget;
+    QString m_selectedUiLanguageCode;
 };
 
 #endif // LANGUAGE_SELECTION_DIALOG_H

@@ -106,6 +106,7 @@ LanguageSelectionDialog::LanguageSelectionDialog(QWidget *parent)
     : QDialog(parent)
     , m_selectedLanguageCodes(QStringList() << "eng") // 默认选择英文
     , m_languageListWidget(new QListWidget)
+    , m_uiLanguageListWidget(new QListWidget)
 {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowSystemMenuHint | Qt::Window);
 #ifdef Q_OS_WIN
@@ -237,6 +238,11 @@ QStringList LanguageSelectionDialog::selectedLanguageCodes() const
     return m_selectedLanguageCodes;
 }
 
+QString LanguageSelectionDialog::selectedUiLanguageCode() const
+{
+    return m_selectedUiLanguageCode;
+}
+
 void LanguageSelectionDialog::setSelectedLanguageCodes(const QStringList &codes)
 {
     m_selectedLanguageCodes = codes;
@@ -362,6 +368,23 @@ void LanguageSelectionDialog::initUI()
         bool isChecked = item->data(Qt::UserRole + 1).toBool();
         item->setData(Qt::UserRole + 1, !isChecked);
         m_languageListWidget->update();
+    });
+
+    // 界面语言列表（单选）：与语言选择列表样式一致
+    m_uiLanguageListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_uiLanguageListWidget->setAlternatingRowColors(false);
+    m_uiLanguageListWidget->setItemDelegate(new CheckableListDelegate(this));
+    m_uiLanguageListWidget->setStyleSheet(m_languageListWidget->styleSheet());
+    m_uiLanguageListWidget->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_uiLanguageListWidget->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    connect(m_uiLanguageListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        // 只能选择一种语言：点击时只勾选当前项
+        for (int i = 0; i < m_uiLanguageListWidget->count(); ++i) {
+            QListWidgetItem *other = m_uiLanguageListWidget->item(i);
+            if (other)
+                other->setData(Qt::UserRole + 1, other == item);
+        }
+        m_uiLanguageListWidget->update();
     });
     
     // 创建按钮布局
@@ -518,6 +541,41 @@ void LanguageSelectionDialog::initUI()
     apiLayout->addWidget(apiBrowser, 1);
     apiLayout->addLayout(apiButtonLayout);
 
+    // 标签页三：语言（选择界面语言，点击确定后翻译整个软件界面文字）
+    QWidget *uiLanguagePage = new QWidget(this);
+    uiLanguagePage->setStyleSheet("background: transparent;");
+    QVBoxLayout *uiLanguageLayout = new QVBoxLayout(uiLanguagePage);
+    uiLanguageLayout->setContentsMargins(0, 0, 0, 0);
+    uiLanguageLayout->setSpacing(15);
+    uiLanguageLayout->addWidget(m_uiLanguageListWidget);
+
+    QHBoxLayout *uiLanguageButtonLayout = new QHBoxLayout();
+    uiLanguageButtonLayout->setSpacing(15);
+    QPushButton *uiOkButton = new QPushButton("确定");
+    uiOkButton->setStyleSheet(okButton->styleSheet());
+    QPushButton *uiCancelButton = new QPushButton("取消");
+    uiCancelButton->setStyleSheet(cancelButton->styleSheet());
+    connect(uiOkButton, &QPushButton::clicked, this, [this]() {
+        m_selectedUiLanguageCode.clear();
+        for (int i = 0; i < m_uiLanguageListWidget->count(); ++i) {
+            QListWidgetItem *item = m_uiLanguageListWidget->item(i);
+            if (item && item->data(Qt::UserRole + 1).toBool()) {
+                m_selectedUiLanguageCode = item->data(Qt::UserRole).toString();
+                break;
+            }
+        }
+        if (m_selectedUiLanguageCode.isEmpty()) {
+            reject();
+            return;
+        }
+        accept();
+    });
+    connect(uiCancelButton, &QPushButton::clicked, this, &QDialog::reject);
+    uiLanguageButtonLayout->addStretch();
+    uiLanguageButtonLayout->addWidget(uiOkButton);
+    uiLanguageButtonLayout->addWidget(uiCancelButton);
+    uiLanguageLayout->addLayout(uiLanguageButtonLayout);
+
     // 标签页容器：保持原来窗口的透明/圆角风格
     QTabWidget *tabWidget = new QTabWidget(this);
     tabWidget->setStyleSheet(
@@ -529,6 +587,7 @@ void LanguageSelectionDialog::initUI()
         "QTabBar::tab:hover { background: rgba(255, 255, 255, 0.8); }");
     tabWidget->addTab(languagePage, "语言选择");
     tabWidget->addTab(apiPage, "接口");
+    tabWidget->addTab(uiLanguagePage, "语言");
 
     // 添加到主布局
     mainLayout->addWidget(tabWidget);
@@ -592,6 +651,14 @@ void LanguageSelectionDialog::loadAvailableLanguages()
         QListWidgetItem *item = new QListWidgetItem(it.value(), m_languageListWidget);
         item->setData(Qt::UserRole, it.key());
         item->setData(Qt::UserRole + 1, m_selectedLanguageCodes.contains(it.key()));
+        item->setFlags(item->flags() | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    }
+
+    // 界面语言列表（单选，默认不勾选）
+    for (auto it = availableLanguages.constBegin(); it != availableLanguages.constEnd(); ++it) {
+        QListWidgetItem *item = new QListWidgetItem(it.value(), m_uiLanguageListWidget);
+        item->setData(Qt::UserRole, it.key());
+        item->setData(Qt::UserRole + 1, false);
         item->setFlags(item->flags() | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
     }
 }

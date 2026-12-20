@@ -1701,7 +1701,7 @@
      <normaloff>:/new/prefix1/WhhNewwindow.svg</normaloff>:/new/prefix1/WhhNewwindow.svg</iconset>
    </property>
    <property name="text">
-    <string>new window</string>
+    <string>新建窗口</string>
    </property>
   </action>
   <action name="open_file">
@@ -1710,7 +1710,7 @@
      <normaloff>:/new/prefix1/WhhOpenfolderalt.svg</normaloff>:/new/prefix1/WhhOpenfolderalt.svg</iconset>
    </property>
    <property name="text">
-    <string>open file</string>
+    <string>打开文件</string>
    </property>
   </action>
   <action name="open_folder">
@@ -1719,7 +1719,7 @@
      <normaloff>:/new/prefix1/OpenFolderImages.svg</normaloff>:/new/prefix1/OpenFolderImages.svg</iconset>
    </property>
    <property name="text">
-    <string>open folder</string>
+    <string>打开文件夹</string>
    </property>
   </action>
   <action name="save">
@@ -1728,7 +1728,7 @@
      <normaloff>:/new/prefix1/FluentSave32Regular.svg</normaloff>:/new/prefix1/FluentSave32Regular.svg</iconset>
    </property>
    <property name="text">
-    <string>save</string>
+    <string>保存</string>
    </property>
   </action>
   <action name="save_as_anothing_file">
@@ -1737,7 +1737,7 @@
      <normaloff>:/new/prefix1/FadSaveas.svg</normaloff>:/new/prefix1/FadSaveas.svg</iconset>
    </property>
    <property name="text">
-    <string>save as anothering file</string>
+    <string>另存为</string>
    </property>
   </action>
   <action name="exit">
@@ -1746,7 +1746,7 @@
      <normaloff>:/new/prefix1/SolarExitBoldDuotone.svg</normaloff>:/new/prefix1/SolarExitBoldDuotone.svg</iconset>
    </property>
    <property name="text">
-    <string>exit</string>
+    <string>退出</string>
    </property>
   </action>
   <action name="redo">
@@ -1755,7 +1755,7 @@
      <normaloff>:/new/prefix1/back  up.svg</normaloff>:/new/prefix1/back  up.svg</iconset>
    </property>
    <property name="text">
-    <string>redo</string>
+    <string>重做</string>
    </property>
   </action>
   <action name="undo">
@@ -1764,7 +1764,7 @@
      <normaloff>:/new/prefix1/advance.svg</normaloff>:/new/prefix1/advance.svg</iconset>
    </property>
    <property name="text">
-    <string>undo</string>
+    <string>撤销</string>
    </property>
   </action>
  </widget>

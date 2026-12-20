@@ -57,6 +57,8 @@
 #include <QImageReader>
 #include <QRegularExpression>
 #include <QWheelEvent>
+#include <QElapsedTimer>
+#include <QAbstractButton>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -2455,6 +2457,14 @@ void MainWindow::showLanguageSelectionDialog()
             startPreOcr();
         }
     }
+
+    // 「语言」标签页点击确定后，翻译整个软件界面文字
+    const QString uiLanguage = dialog.selectedUiLanguageCode();
+    if (!uiLanguage.isEmpty()) {
+        QTimer::singleShot(0, this, [this, uiLanguage]() {
+            applyUiTranslation(uiLanguage);
+        });
+    }
 }
 
 void MainWindow::on_ocr_clicked() {
@@ -3509,6 +3519,245 @@ QString MainWindow::runTranslationDiagnostics(
             .arg(m_pageTranslationDiagnosticError, m_pageTranslationDiagnosticReport);
     }
     return m_pageTranslationDiagnosticReport;
+}
+
+bool MainWindow::translateUiTexts(const QStringList &sources,
+                                  const QString &targetCode,
+                                  QMap<QString, QString> &translations,
+                                  QString &errorMessage)
+{
+    translations.clear();
+    if (sources.isEmpty())
+        return true;
+
+    const QString translationDir = QDir(QCoreApplication::applicationDirPath())
+                                       .filePath("translation");
+#ifdef Q_OS_WIN
+    const QString workerPath = QDir(translationDir).filePath("translation_worker.exe");
+#else
+    const QString workerPath = QDir(translationDir).filePath("translation_worker");
+#endif
+    const QString modelDir =
+        QDir(translationDir).filePath("nllb-200-distilled-600M-ct2-int8");
+    const QString sentencePiecePath = QDir(modelDir).filePath("sentencepiece.bpe.model");
+    const QString languageIdPath = QDir(translationDir).filePath("lid.176.ftz");
+    if (!QFileInfo(workerPath).isFile() || !QFileInfo(modelDir).isDir()) {
+        errorMessage = "翻译模型或原生运行库缺失";
+        return false;
+    }
+
+    QProcess worker;
+    QStringList libraryPaths;
+    libraryPaths << QDir(translationDir).filePath("lib");
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+#ifdef Q_OS_WIN
+    const QString pathKey = "PATH";
+#elif defined(Q_OS_MACOS)
+    const QString pathKey = "DYLD_LIBRARY_PATH";
+#else
+    const QString pathKey = "LD_LIBRARY_PATH";
+#endif
+    const QString oldLibraryPath = environment.value(pathKey);
+    if (!oldLibraryPath.isEmpty())
+        libraryPaths << oldLibraryPath;
+    environment.insert(pathKey, libraryPaths.join(QDir::listSeparator()));
+    worker.setProcessEnvironment(environment);
+    worker.start(workerPath, {modelDir, sentencePiecePath, languageIdPath});
+    if (!worker.waitForStarted(15000)) {
+        errorMessage = "无法启动离线翻译组件";
+        return false;
+    }
+
+    QByteArray buffer;
+    QStringList pendingLines;
+    const auto readLines = [&]() {
+        buffer.append(worker.readAllStandardOutput());
+        int newline = -1;
+        while ((newline = buffer.indexOf('\n')) >= 0) {
+            const QByteArray line = buffer.left(newline).trimmed();
+            buffer.remove(0, newline + 1);
+            if (!line.isEmpty())
+                pendingLines.append(QString::fromUtf8(line));
+        }
+    };
+
+    // 等待翻译模型就绪
+    bool ready = false;
+    QElapsedTimer timer;
+    timer.start();
+    while (!ready && timer.elapsed() < 60000) {
+        if (!worker.waitForReadyRead(2000)) {
+            if (worker.state() == QProcess::NotRunning)
+                break;
+            continue;
+        }
+        readLines();
+        for (const QString &line : pendingLines) {
+            const QJsonDocument document = QJsonDocument::fromJson(line.toUtf8());
+            if (document.isObject() && document.object().value("ready").toBool())
+                ready = true;
+        }
+        pendingLines.clear();
+    }
+    if (!ready) {
+        worker.kill();
+        worker.waitForFinished(2000);
+        errorMessage = "翻译模型初始化失败";
+        return false;
+    }
+
+    for (int i = 0; i < sources.size(); ++i) {
+        QJsonObject request;
+        request.insert("id", i + 1);
+        request.insert("text", sources.at(i));
+        request.insert("target", targetCode);
+        request.insert("source", QStringLiteral("zho_Hans"));
+        worker.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+    }
+    worker.waitForBytesWritten(5000);
+
+    int received = 0;
+    timer.restart();
+    while (received < sources.size() && timer.elapsed() < 120000) {
+        if (!worker.waitForReadyRead(2000)) {
+            if (worker.state() == QProcess::NotRunning)
+                break;
+            continue;
+        }
+        readLines();
+        for (const QString &line : pendingLines) {
+            const QJsonDocument document = QJsonDocument::fromJson(line.toUtf8());
+            if (!document.isObject())
+                continue;
+            const QJsonObject object = document.object();
+            if (object.contains("ready"))
+                continue;
+            const int id = object.value("id").toInt();
+            if (id >= 1 && id <= sources.size()) {
+                if (object.value("ok").toBool())
+                    translations.insert(sources.at(id - 1),
+                                        object.value("translation").toString());
+                ++received;
+            }
+        }
+        pendingLines.clear();
+    }
+    worker.closeWriteChannel();
+    worker.waitForFinished(3000);
+    if (worker.state() != QProcess::NotRunning) {
+        worker.kill();
+        worker.waitForFinished(1000);
+    }
+    if (received < sources.size()) {
+        errorMessage = "界面文字翻译超时";
+        return false;
+    }
+    return true;
+}
+
+void MainWindow::applyUiTranslation(const QString &languageCode)
+{
+    const QString targetCode = sourceLanguageForOcr(QStringList{languageCode});
+    if (targetCode.isEmpty()) {
+        showFloatingMessage("不支持的语言", 3000);
+        return;
+    }
+    if (targetCode == QLatin1String("zho_Hans")) {
+        showFloatingMessage("界面文字已是中文", 2000);
+        return;
+    }
+
+    QStringList sources;
+    const auto addSource = [&sources](const QString &text) {
+        const QString trimmed = text.trimmed();
+        if (!trimmed.isEmpty() && !sources.contains(trimmed))
+            sources.append(trimmed);
+    };
+
+    const QString originalTitle = windowTitle();
+    addSource(originalTitle);
+
+    QList<QAction *> actions;
+    const QList<QAction *> allActions = findChildren<QAction *>();
+    for (QAction *action : allActions) {
+        if (action && !action->text().trimmed().isEmpty()) {
+            actions.append(action);
+            addSource(action->text());
+        }
+    }
+    QList<QAbstractButton *> buttons;
+    const QList<QAbstractButton *> allButtons = findChildren<QAbstractButton *>();
+    for (QAbstractButton *button : allButtons) {
+        if (button && !button->text().trimmed().isEmpty()) {
+            buttons.append(button);
+            addSource(button->text());
+        }
+    }
+    QList<QLabel *> labels;
+    const QList<QLabel *> allLabels = findChildren<QLabel *>();
+    for (QLabel *label : allLabels) {
+        if (!label || label == folderFileNameLabel || label == folderPositionLabel
+            || label == folderSizeLabel)
+            continue;
+        if (!label->text().trimmed().isEmpty()) {
+            labels.append(label);
+            addSource(label->text());
+        }
+    }
+    QList<QGroupBox *> groups;
+    const QList<QGroupBox *> allGroups = findChildren<QGroupBox *>();
+    for (QGroupBox *group : allGroups) {
+        if (group && !group->title().trimmed().isEmpty()) {
+            groups.append(group);
+            addSource(group->title());
+        }
+    }
+    QList<QComboBox *> combos;
+    const QList<QComboBox *> allCombos = findChildren<QComboBox *>();
+    for (QComboBox *combo : allCombos) {
+        if (!combo)
+            continue;
+        for (int i = 0; i < combo->count(); ++i) {
+            const QString text = combo->itemText(i);
+            if (!text.trimmed().isEmpty())
+                addSource(text);
+        }
+        combos.append(combo);
+    }
+
+    if (sources.isEmpty())
+        return;
+
+    QMap<QString, QString> translations;
+    QString errorMessage;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = translateUiTexts(sources, targetCode, translations, errorMessage);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        showFloatingMessage(errorMessage.isEmpty() ? "界面文字翻译失败" : errorMessage, 4000);
+        return;
+    }
+
+    const auto translated = [&translations](const QString &text) {
+        const QString key = text.trimmed();
+        const QString result = translations.value(key).trimmed();
+        return result.isEmpty() ? text : result;
+    };
+
+    setWindowTitle(translated(originalTitle));
+    for (QAction *action : actions)
+        action->setText(translated(action->text()));
+    for (QAbstractButton *button : buttons)
+        button->setText(translated(button->text()));
+    for (QLabel *label : labels)
+        label->setText(translated(label->text()));
+    for (QGroupBox *group : groups)
+        group->setTitle(translated(group->title()));
+    for (QComboBox *combo : combos) {
+        for (int i = 0; i < combo->count(); ++i)
+            combo->setItemText(i, translated(combo->itemText(i)));
+    }
+    showFloatingMessage("界面语言已切换", 2000);
 }
 
 QStringList MainWindow::currentOcrLanguageCodes() const

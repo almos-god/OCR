@@ -97,6 +97,8 @@ public:
                                  const QStringList &languageCodes,
                                  const QString &targetLanguage,
                                  const QString &outputPath);
+    // 界面语言：将整个软件界面文字翻译为所选语言
+    void applyUiTranslation(const QString &languageCode);
     void showBatchCompleteNotification();
     // 在头文件中声明槽函数
 public slots:
@@ -244,6 +246,9 @@ private:
     QString m_pageTranslationDiagnosticError;
     bool m_pageTranslationTextOnly = false; // 命令行翻译接口：只输出文本不回贴
     void buildTranslationTextReport();
+    bool translateUiTexts(const QStringList &sources, const QString &targetCode,
+                          QMap<QString, QString> &translations,
+                          QString &errorMessage);
     bool m_ocrPanelOpen = false;
 
     // Tesseract API 实例（作为成员变量，避免重复创建和销毁）
