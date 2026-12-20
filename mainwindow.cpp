@@ -35,8 +35,10 @@
 #include <QProcess>
 #include <QGraphicsProxyWidget>
 #include <QClipboard>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QFontComboBox>
 #include <QDir>
 #include <QFileInfo>
 #include <QProcessEnvironment>
@@ -3586,11 +3588,7 @@ bool MainWindow::translateUiTexts(const QStringList &sources,
     QElapsedTimer timer;
     timer.start();
     while (!ready && timer.elapsed() < 60000) {
-        if (!worker.waitForReadyRead(2000)) {
-            if (worker.state() == QProcess::NotRunning)
-                break;
-            continue;
-        }
+        // 先处理已缓冲的数据，避免 waitForReadyRead 在数据已就绪时直接返回 false 导致漏读
         readLines();
         for (const QString &line : pendingLines) {
             const QJsonDocument document = QJsonDocument::fromJson(line.toUtf8());
@@ -3598,32 +3596,40 @@ bool MainWindow::translateUiTexts(const QStringList &sources,
                 ready = true;
         }
         pendingLines.clear();
+        if (ready)
+            break;
+        if (worker.state() == QProcess::NotRunning)
+            break;
+        worker.waitForReadyRead(500);
     }
     if (!ready) {
+        qWarning() << "UI translation worker not ready. stderr:"
+                   << worker.readAllStandardError();
         worker.kill();
         worker.waitForFinished(2000);
         errorMessage = "翻译模型初始化失败";
         return false;
     }
 
+    // 一次性发送批量请求（beam_size=1 加速）
+    QJsonArray batch;
     for (int i = 0; i < sources.size(); ++i) {
-        QJsonObject request;
-        request.insert("id", i + 1);
-        request.insert("text", sources.at(i));
-        request.insert("target", targetCode);
-        request.insert("source", QStringLiteral("zho_Hans"));
-        worker.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+        QJsonObject item;
+        item.insert("id", i + 1);
+        item.insert("text", sources.at(i));
+        batch.append(item);
     }
-    worker.waitForBytesWritten(5000);
+    QJsonObject request;
+    request.insert("batch", batch);
+    request.insert("target", targetCode);
+    request.insert("source", QStringLiteral("zho_Hans"));
+    request.insert("beam_size", 1);
+    worker.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+    worker.waitForBytesWritten(10000);
 
     int received = 0;
     timer.restart();
-    while (received < sources.size() && timer.elapsed() < 120000) {
-        if (!worker.waitForReadyRead(2000)) {
-            if (worker.state() == QProcess::NotRunning)
-                break;
-            continue;
-        }
+    while (received < sources.size() && timer.elapsed() < 300000) {
         readLines();
         for (const QString &line : pendingLines) {
             const QJsonDocument document = QJsonDocument::fromJson(line.toUtf8());
@@ -3641,6 +3647,11 @@ bool MainWindow::translateUiTexts(const QStringList &sources,
             }
         }
         pendingLines.clear();
+        if (received >= sources.size())
+            break;
+        if (worker.state() == QProcess::NotRunning && worker.bytesAvailable() == 0)
+            break;
+        worker.waitForReadyRead(500);
     }
     worker.closeWriteChannel();
     worker.waitForFinished(3000);
@@ -3649,6 +3660,7 @@ bool MainWindow::translateUiTexts(const QStringList &sources,
         worker.waitForFinished(1000);
     }
     if (received < sources.size()) {
+        qWarning() << "UI translation incomplete:" << received << "/" << sources.size();
         errorMessage = "界面文字翻译超时";
         return false;
     }
@@ -3662,69 +3674,89 @@ void MainWindow::applyUiTranslation(const QString &languageCode)
         showFloatingMessage("不支持的语言", 3000);
         return;
     }
+    // 第一次翻译前记录所有界面控件的原始中文文本
+    if (m_uiOriginalTexts.isEmpty() && m_uiOriginalComboItems.isEmpty()) {
+        m_uiOriginalTitle = windowTitle();
+        const QList<QAction *> allActions = findChildren<QAction *>();
+        for (QAction *action : allActions) {
+            if (action && !action->text().trimmed().isEmpty())
+                m_uiOriginalTexts.insert(action, action->text());
+        }
+        const QList<QAbstractButton *> allButtons = findChildren<QAbstractButton *>();
+        for (QAbstractButton *button : allButtons) {
+            if (button && !button->text().trimmed().isEmpty())
+                m_uiOriginalTexts.insert(button, button->text());
+        }
+        const QList<QLabel *> allLabels = findChildren<QLabel *>();
+        for (QLabel *label : allLabels) {
+            if (!label || label == folderFileNameLabel || label == folderPositionLabel
+                || label == folderSizeLabel)
+                continue;
+            if (!label->text().trimmed().isEmpty())
+                m_uiOriginalTexts.insert(label, label->text());
+        }
+        const QList<QGroupBox *> allGroups = findChildren<QGroupBox *>();
+        for (QGroupBox *group : allGroups) {
+            if (group && !group->title().trimmed().isEmpty())
+                m_uiOriginalTexts.insert(group, group->title());
+        }
+        const QList<QComboBox *> allCombos = findChildren<QComboBox *>();
+        for (QComboBox *combo : allCombos) {
+            if (!combo)
+                continue;
+            // 字体下拉框包含大量系统字体名，不需要翻译
+            if (qobject_cast<QFontComboBox *>(combo))
+                continue;
+            if (combo->count() > 100)
+                continue;
+            QStringList items;
+            for (int i = 0; i < combo->count(); ++i)
+                items.append(combo->itemText(i));
+            m_uiOriginalComboItems.insert(combo, items);
+        }
+    }
+
+    // 目标语言为中文：恢复原始中文界面
     if (targetCode == QLatin1String("zho_Hans")) {
-        showFloatingMessage("界面文字已是中文", 2000);
+        setWindowTitle(m_uiOriginalTitle);
+        for (auto it = m_uiOriginalTexts.constBegin();
+             it != m_uiOriginalTexts.constEnd(); ++it) {
+            if (QAction *action = qobject_cast<QAction *>(it.key()))
+                action->setText(it.value());
+            else if (QAbstractButton *button = qobject_cast<QAbstractButton *>(it.key()))
+                button->setText(it.value());
+            else if (QLabel *label = qobject_cast<QLabel *>(it.key()))
+                label->setText(it.value());
+            else if (QGroupBox *group = qobject_cast<QGroupBox *>(it.key()))
+                group->setTitle(it.value());
+        }
+        for (auto it = m_uiOriginalComboItems.constBegin();
+             it != m_uiOriginalComboItems.constEnd(); ++it) {
+            if (QComboBox *combo = qobject_cast<QComboBox *>(it.key())) {
+                for (int i = 0; i < it.value().size() && i < combo->count(); ++i)
+                    combo->setItemText(i, it.value().at(i));
+            }
+        }
+        showFloatingMessage("界面文字已切换为中文", 2000);
         return;
     }
 
+    // 始终以原始中文文本作为翻译源
     QStringList sources;
     const auto addSource = [&sources](const QString &text) {
         const QString trimmed = text.trimmed();
         if (!trimmed.isEmpty() && !sources.contains(trimmed))
             sources.append(trimmed);
     };
-
-    const QString originalTitle = windowTitle();
-    addSource(originalTitle);
-
-    QList<QAction *> actions;
-    const QList<QAction *> allActions = findChildren<QAction *>();
-    for (QAction *action : allActions) {
-        if (action && !action->text().trimmed().isEmpty()) {
-            actions.append(action);
-            addSource(action->text());
-        }
+    addSource(m_uiOriginalTitle);
+    for (auto it = m_uiOriginalTexts.constBegin();
+         it != m_uiOriginalTexts.constEnd(); ++it)
+        addSource(it.value());
+    for (auto it = m_uiOriginalComboItems.constBegin();
+         it != m_uiOriginalComboItems.constEnd(); ++it) {
+        for (const QString &text : it.value())
+            addSource(text);
     }
-    QList<QAbstractButton *> buttons;
-    const QList<QAbstractButton *> allButtons = findChildren<QAbstractButton *>();
-    for (QAbstractButton *button : allButtons) {
-        if (button && !button->text().trimmed().isEmpty()) {
-            buttons.append(button);
-            addSource(button->text());
-        }
-    }
-    QList<QLabel *> labels;
-    const QList<QLabel *> allLabels = findChildren<QLabel *>();
-    for (QLabel *label : allLabels) {
-        if (!label || label == folderFileNameLabel || label == folderPositionLabel
-            || label == folderSizeLabel)
-            continue;
-        if (!label->text().trimmed().isEmpty()) {
-            labels.append(label);
-            addSource(label->text());
-        }
-    }
-    QList<QGroupBox *> groups;
-    const QList<QGroupBox *> allGroups = findChildren<QGroupBox *>();
-    for (QGroupBox *group : allGroups) {
-        if (group && !group->title().trimmed().isEmpty()) {
-            groups.append(group);
-            addSource(group->title());
-        }
-    }
-    QList<QComboBox *> combos;
-    const QList<QComboBox *> allCombos = findChildren<QComboBox *>();
-    for (QComboBox *combo : allCombos) {
-        if (!combo)
-            continue;
-        for (int i = 0; i < combo->count(); ++i) {
-            const QString text = combo->itemText(i);
-            if (!text.trimmed().isEmpty())
-                addSource(text);
-        }
-        combos.append(combo);
-    }
-
     if (sources.isEmpty())
         return;
 
@@ -3744,18 +3776,24 @@ void MainWindow::applyUiTranslation(const QString &languageCode)
         return result.isEmpty() ? text : result;
     };
 
-    setWindowTitle(translated(originalTitle));
-    for (QAction *action : actions)
-        action->setText(translated(action->text()));
-    for (QAbstractButton *button : buttons)
-        button->setText(translated(button->text()));
-    for (QLabel *label : labels)
-        label->setText(translated(label->text()));
-    for (QGroupBox *group : groups)
-        group->setTitle(translated(group->title()));
-    for (QComboBox *combo : combos) {
-        for (int i = 0; i < combo->count(); ++i)
-            combo->setItemText(i, translated(combo->itemText(i)));
+    setWindowTitle(translated(m_uiOriginalTitle));
+    for (auto it = m_uiOriginalTexts.constBegin();
+         it != m_uiOriginalTexts.constEnd(); ++it) {
+        if (QAction *action = qobject_cast<QAction *>(it.key()))
+            action->setText(translated(it.value()));
+        else if (QAbstractButton *button = qobject_cast<QAbstractButton *>(it.key()))
+            button->setText(translated(it.value()));
+        else if (QLabel *label = qobject_cast<QLabel *>(it.key()))
+            label->setText(translated(it.value()));
+        else if (QGroupBox *group = qobject_cast<QGroupBox *>(it.key()))
+            group->setTitle(translated(it.value()));
+    }
+    for (auto it = m_uiOriginalComboItems.constBegin();
+         it != m_uiOriginalComboItems.constEnd(); ++it) {
+        if (QComboBox *combo = qobject_cast<QComboBox *>(it.key())) {
+            for (int i = 0; i < it.value().size() && i < combo->count(); ++i)
+                combo->setItemText(i, translated(it.value().at(i)));
+        }
     }
     showFloatingMessage("界面语言已切换", 2000);
 }

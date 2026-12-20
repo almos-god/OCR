@@ -1,4 +1,5 @@
 #include <QCoreApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QString>
@@ -159,6 +160,130 @@ QJsonObject translate(const QJsonObject &request,
     return response;
 }
 
+// 批量翻译：一次请求包含多条文本，合并为一个 batch 送进模型以提升速度
+std::vector<QJsonObject> translateBatchRequest(
+    const QJsonObject &request,
+    ctranslate2::Translator &translator,
+    sentencepiece::SentencePieceProcessor &sentencePiece)
+{
+    const QJsonArray items = request.value("batch").toArray();
+    const QString targetLanguage = request.value("target").toString();
+    const QString requestedSource = request.value("source").toString();
+    const int beamSize = request.value("beam_size").toInt(2);
+
+    std::vector<QJsonObject> responses(items.size());
+    std::vector<std::vector<std::string>> sourceBatch;
+    std::vector<int> positions;
+    std::vector<QString> texts;
+    std::vector<QString> sourceLanguages;
+
+    for (int i = 0; i < items.size(); ++i) {
+        const QJsonObject item = items.at(i).toObject();
+        const QJsonValue id = item.value("id");
+        const QString text = item.value("text").toString();
+        if (text.trimmed().isEmpty() || targetLanguage.isEmpty()) {
+            responses[i] = QJsonObject{{"id", id}, {"ok", false},
+                                       {"error", "翻译文本或目标语言为空"}};
+            continue;
+        }
+        QString sourceLanguage = item.value("source").toString();
+        if (sourceLanguage.isEmpty())
+            sourceLanguage = requestedSource;
+        if (!sourceLanguage.isEmpty()
+            && !isSupportedNllbSourceLanguage(sourceLanguage)) {
+            responses[i] = QJsonObject{{"id", id}, {"ok", false},
+                                       {"error", "指定的原文语言不受支持"}};
+            continue;
+        }
+        if (sourceLanguage.isEmpty()) {
+            responses[i] = QJsonObject{{"id", id}, {"ok", false},
+                                       {"error", "无法识别原文语言"}};
+            continue;
+        }
+
+        std::vector<std::string> pieces;
+        if (!sentencePiece.Encode(text.toStdString(), &pieces).ok()) {
+            responses[i] = QJsonObject{{"id", id}, {"ok", false},
+                                       {"error", "原文分词失败"}};
+            continue;
+        }
+        std::vector<std::string> sourceTokens;
+        sourceTokens.reserve(pieces.size() + 1);
+        sourceTokens.insert(sourceTokens.end(), pieces.begin(), pieces.end());
+        sourceTokens.emplace_back("</s>");
+        sourceTokens.push_back(sourceLanguage.toStdString());
+
+        sourceBatch.push_back(sourceTokens);
+        positions.push_back(i);
+        texts.push_back(text);
+        sourceLanguages.push_back(sourceLanguage);
+    }
+
+    if (!sourceBatch.empty()) {
+        const std::vector<std::vector<std::string>> targetPrefix(
+            sourceBatch.size(),
+            std::vector<std::string>{targetLanguage.toStdString()});
+        ctranslate2::TranslationOptions options;
+        size_t maxTokens = 1;
+        for (const auto &tokens : sourceBatch)
+            maxTokens = std::max(maxTokens, tokens.size());
+        options.max_input_length = maxTokens;
+        options.max_decoding_length =
+            std::max(options.max_decoding_length, maxTokens * 3 + 64);
+        options.beam_size = static_cast<size_t>(std::max(1, beamSize));
+
+        const auto results = translator.translate_batch(sourceBatch, targetPrefix, options);
+        for (size_t i = 0; i < positions.size(); ++i) {
+            const int position = positions[i];
+            const QJsonValue id = items.at(position).toObject().value("id");
+            const QString &sourceLanguage = sourceLanguages[i];
+            if (i >= results.size() || results[i].hypotheses.empty()) {
+                responses[position] = QJsonObject{{"id", id}, {"ok", false},
+                                                  {"error", "翻译模型未返回结果"}};
+                continue;
+            }
+
+            std::vector<std::string> translatedPieces = results[i].hypotheses.front();
+            if (!translatedPieces.empty()
+                && translatedPieces.front() == targetLanguage.toStdString()) {
+                translatedPieces.erase(translatedPieces.begin());
+            }
+            translatedPieces.erase(
+                std::remove_if(translatedPieces.begin(), translatedPieces.end(),
+                               [](const std::string &piece) {
+                    return piece == "</s>" || piece.rfind("__", 0) == 0;
+                }),
+                translatedPieces.end());
+
+            std::string translatedText;
+            if (!sentencePiece.Decode(translatedPieces, &translatedText).ok()) {
+                responses[position] = QJsonObject{{"id", id}, {"ok", false},
+                                                  {"error", "译文解码失败"}};
+                continue;
+            }
+
+            QString translation = QString::fromStdString(translatedText);
+            const QString &text = texts[i];
+            if (sourceLanguage == "jpn_Jpan"
+                && (targetLanguage == "zho_Hans" || targetLanguage == "zho_Hant")
+                && (text.contains("魔導国") || text.contains("魔导国")
+                    || text.contains("魔道国"))) {
+                const QString canonicalName = targetLanguage == "zho_Hant"
+                                                  ? QStringLiteral("魔導國")
+                                                  : QStringLiteral("魔导国");
+                translation.replace("魔术界", canonicalName);
+                translation.replace("魔術界", canonicalName);
+                translation.replace("魔法世界", canonicalName);
+            }
+
+            responses[position] = QJsonObject{{"id", id}, {"ok", true},
+                                              {"translation", translation}};
+        }
+    }
+
+    return responses;
+}
+
 void writeResponse(const QJsonObject &response)
 {
     const QByteArray json = QJsonDocument(response).toJson(QJsonDocument::Compact);
@@ -200,8 +325,16 @@ int main(int argc, char *argv[])
             }
 
             try {
-                writeResponse(translate(request.object(), translator, sentencePiece,
-                                        languageDetector));
+                if (request.object().contains("batch")
+                    && request.object().value("batch").isArray()) {
+                    const auto responses = translateBatchRequest(
+                        request.object(), translator, sentencePiece);
+                    for (const QJsonObject &response : responses)
+                        writeResponse(response);
+                } else {
+                    writeResponse(translate(request.object(), translator, sentencePiece,
+                                            languageDetector));
+                }
             } catch (const std::exception &error) {
                 writeResponse({
                     {"id", request.object().value("id")},

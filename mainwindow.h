@@ -249,6 +249,10 @@ private:
     bool translateUiTexts(const QStringList &sources, const QString &targetCode,
                           QMap<QString, QString> &translations,
                           QString &errorMessage);
+    // 界面翻译前保存的原始中文文本，用于重复切换语言
+    QHash<QObject *, QString> m_uiOriginalTexts;
+    QHash<QObject *, QStringList> m_uiOriginalComboItems;
+    QString m_uiOriginalTitle;
     bool m_ocrPanelOpen = false;
 
     // Tesseract API 实例（作为成员变量，避免重复创建和销毁）
