@@ -30,7 +30,10 @@ foreach ($sourceDir in @(
             $skippedModels++
             continue
         }
-        Copy-Item -Path $model.FullName -Destination $destination -Force
+        $targetFile = Join-Path $destination $model.Name
+        if ($model.FullName -ne $targetFile) {
+            Copy-Item -Path $model.FullName -Destination $destination -Force
+        }
     }
 }
 
@@ -39,7 +42,10 @@ foreach ($licensePath in @(
     (Join-Path $projectRoot "tessdata\LICENSE-2.0.txt")
 )) {
     if (Test-Path $licensePath) {
-        Copy-Item -Path $licensePath -Destination $destination -Force
+        $targetLicense = Join-Path $destination (Split-Path -Leaf $licensePath)
+        if ($licensePath -ne $targetLicense) {
+            Copy-Item -Path $licensePath -Destination $destination -Force
+        }
     }
 }
 

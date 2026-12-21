@@ -3,11 +3,28 @@ QT       += core gui network concurrent
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
 CONFIG += c++17
+CONFIG += skip_translation_assets
 
 DEFINES += QT_DEPRECATED_WARNINGS
 
 # 禁用特定的编译器警告
-QMAKE_CXXFLAGS += -Wno-int-in-bool-context
+gcc|clang: QMAKE_CXXFLAGS += -Wno-int-in-bool-context
+
+# ---------------------------------------------------------------------------
+# 内存检测（AddressSanitizer，可选启用）
+# 启用方式：qmake "CONFIG+=asan"  然后  mingw32-make（Linux/macOS 用 make）
+#   - Linux / macOS：本机 gcc/clang 自带 libasan，直接可用。
+#   - Windows MinGW：需使用带 libasan 的工具链（MSYS2 或 winlibs 的 MinGW-w64）。
+#     Qt 自带的 mingw1120_64 / mingw1510_64（MinGW-Builds 构建）不含 libasan，
+#     启用后会报 "cannot find -lasan"。
+# 作用：检测堆越界、use-after-free、双重释放、栈越界等内存错误。
+# ---------------------------------------------------------------------------
+asan {
+    QMAKE_CFLAGS   += -fsanitize=address -fno-omit-frame-pointer -g
+    QMAKE_CXXFLAGS += -fsanitize=address -fno-omit-frame-pointer -g
+    QMAKE_LFLAGS   += -fsanitize=address
+    message("AddressSanitizer enabled: -fsanitize=address -fno-omit-frame-pointer")
+}
 
 RC_ICONS=./icon/FlatUiPicture.ico
 
@@ -85,6 +102,8 @@ unix:!win32:!freebsd {
     linux {
         # LaMa 图像修复：链接 ONNX Runtime，并把模型与动态库拷贝到输出目录
         LIBS += -L$$PWD/third_party/onnxruntime/lib -lonnxruntime -lwebp
+        DEFINES += OCR_HAVE_ONNXRUNTIME
+        DEFINES += OCR_HAVE_WEBP
         QMAKE_LFLAGS += -Wl,-rpath,\\\$$ORIGIN/lib
 
         QMAKE_POST_LINK += $$quote( && sh "$$PWD/scripts/copy-qt-svg-runtime.sh" "$$OUT_PWD" "$$[QT_INSTALL_LIBS]" "$$[QT_INSTALL_PLUGINS]")

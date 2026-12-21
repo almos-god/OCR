@@ -473,7 +473,7 @@
        <x>210</x>
        <y>0</y>
        <width>161</width>
-       <height>181</height>
+       <height>214</height>
       </rect>
      </property>
      <layout class="QVBoxLayout" name="verticalLayout_2">
@@ -1517,122 +1517,155 @@
      <rect>
       <x>1160</x>
       <y>0</y>
-      <width>201</width>
+      <width>340</width>
       <height>201</height>
      </rect>
     </property>
     <property name="title">
      <string/>
     </property>
-    <widget class="QRadioButton" name="zero">
-     <property name="geometry">
-      <rect>
-       <x>20</x>
-       <y>30</y>
-       <width>99</width>
-       <height>20</height>
-      </rect>
+    <layout class="QHBoxLayout" name="groupBox3Layout">
+     <property name="leftMargin">
+      <number>4</number>
      </property>
-     <property name="text">
-      <string>无延迟</string>
+     <property name="topMargin">
+      <number>4</number>
      </property>
-    </widget>
-    <widget class="QRadioButton" name="three">
-     <property name="geometry">
-      <rect>
-       <x>20</x>
-       <y>70</y>
-       <width>99</width>
-       <height>20</height>
-      </rect>
+     <property name="rightMargin">
+      <number>4</number>
      </property>
-     <property name="text">
-      <string>三秒延迟</string>
+     <property name="bottomMargin">
+      <number>4</number>
      </property>
-    </widget>
-    <widget class="QRadioButton" name="five">
-     <property name="geometry">
-      <rect>
-       <x>20</x>
-       <y>110</y>
-       <width>99</width>
-       <height>20</height>
-      </rect>
+     <property name="spacing">
+      <number>4</number>
      </property>
-     <property name="text">
-      <string>五秒延迟</string>
-     </property>
-    </widget>
-    <widget class="QPushButton" name="screenshot">
-     <property name="geometry">
-      <rect>
-       <x>20</x>
-       <y>140</y>
-       <width>40</width>
-       <height>40</height>
-      </rect>
-     </property>
-     <property name="minimumSize">
-      <size>
-       <width>40</width>
-       <height>40</height>
-      </size>
-     </property>
-     <property name="maximumSize">
-      <size>
-       <width>32</width>
-       <height>32</height>
-      </size>
-     </property>
-     <property name="text">
-      <string/>
-     </property>
-     <property name="icon">
-      <iconset resource="icon/icon.qrc">
-       <normaloff>:/new/prefix1/IconParkOutlineScreenshotTwo.svg</normaloff>:/new/prefix1/IconParkOutlineScreenshotTwo.svg</iconset>
-     </property>
-     <property name="iconSize">
-      <size>
-       <width>32</width>
-       <height>32</height>
-      </size>
-     </property>
-    </widget>
-    <widget class="QPushButton" name="ocr">
-     <property name="geometry">
-      <rect>
-       <x>120</x>
-       <y>140</y>
-       <width>40</width>
-       <height>40</height>
-      </rect>
-     </property>
-     <property name="minimumSize">
-      <size>
-       <width>40</width>
-       <height>40</height>
-      </size>
-     </property>
-     <property name="maximumSize">
-      <size>
-       <width>32</width>
-       <height>32</height>
-      </size>
-     </property>
-     <property name="text">
-      <string/>
-     </property>
-     <property name="icon">
-      <iconset resource="icon/icon.qrc">
-       <normaloff>:/new/prefix1/MdiOcr.svg</normaloff>:/new/prefix1/MdiOcr.svg</iconset>
-     </property>
-     <property name="iconSize">
-      <size>
-       <width>32</width>
-       <height>32</height>
-      </size>
-     </property>
-    </widget>
+     <item>
+      <layout class="QGridLayout" name="screenshotGrid">
+       <property name="spacing">
+        <number>4</number>
+       </property>
+       <item row="0" column="0">
+        <layout class="QVBoxLayout" name="delayLayout">
+         <property name="spacing">
+          <number>0</number>
+         </property>
+         <item>
+          <widget class="QRadioButton" name="zero">
+           <property name="text">
+            <string>0S</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QRadioButton" name="three">
+           <property name="text">
+            <string>3S</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QRadioButton" name="five">
+           <property name="text">
+            <string>5S</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item row="0" column="1">
+        <widget class="QPushButton" name="ai_image">
+         <property name="minimumSize">
+          <size>
+           <width>40</width>
+           <height>40</height>
+          </size>
+         </property>
+         <property name="maximumSize">
+          <size>
+           <width>40</width>
+           <height>40</height>
+          </size>
+         </property>
+         <property name="toolTip">
+          <string>AI 生图：打开文生图窗口，生成图片并替换画布</string>
+         </property>
+         <property name="text">
+          <string/>
+         </property>
+         <property name="icon">
+          <iconset resource="icon/icon.qrc">
+           <normaloff>:/new/prefix1/MdiRobotImage.svg</normaloff>:/new/prefix1/MdiRobotImage.svg</iconset>
+         </property>
+         <property name="iconSize">
+          <size>
+           <width>32</width>
+           <height>32</height>
+          </size>
+         </property>
+        </widget>
+       </item>
+       <item row="1" column="0">
+        <widget class="QPushButton" name="screenshot">
+         <property name="minimumSize">
+          <size>
+           <width>40</width>
+           <height>40</height>
+          </size>
+         </property>
+         <property name="maximumSize">
+          <size>
+           <width>40</width>
+           <height>40</height>
+          </size>
+         </property>
+         <property name="text">
+          <string/>
+         </property>
+         <property name="icon">
+          <iconset resource="icon/icon.qrc">
+           <normaloff>:/new/prefix1/IconParkOutlineScreenshotTwo.svg</normaloff>:/new/prefix1/IconParkOutlineScreenshotTwo.svg</iconset>
+         </property>
+         <property name="iconSize">
+          <size>
+           <width>32</width>
+           <height>32</height>
+          </size>
+         </property>
+        </widget>
+       </item>
+       <item row="1" column="1">
+        <widget class="QPushButton" name="ocr">
+         <property name="minimumSize">
+          <size>
+           <width>40</width>
+           <height>40</height>
+          </size>
+         </property>
+         <property name="maximumSize">
+          <size>
+           <width>40</width>
+           <height>40</height>
+          </size>
+         </property>
+         <property name="text">
+          <string/>
+         </property>
+         <property name="icon">
+          <iconset resource="icon/icon.qrc">
+           <normaloff>:/new/prefix1/MdiOcr.svg</normaloff>:/new/prefix1/MdiOcr.svg</iconset>
+         </property>
+         <property name="iconSize">
+          <size>
+           <width>32</width>
+           <height>32</height>
+          </size>
+         </property>
+        </widget>
+       </item>
+      </layout>
+     </item>
+    </layout>
    </widget>
    <widget class="QPushButton" name="set">
     <property name="geometry">
@@ -1769,7 +1802,6 @@
   </action>
  </widget>
  <resources>
-  <include location="icon/icon.qrc"/>
   <include location="icon/icon.qrc"/>
  </resources>
  <connections/>

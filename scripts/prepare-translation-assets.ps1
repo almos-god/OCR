@@ -12,7 +12,7 @@ $sourceRoot = Join-Path $buildRoot "src"
 $installRoot = Join-Path $buildRoot "install"
 $modelDir = Join-Path $translationDir "nllb-200-distilled-600M-ct2-int8"
 $modelRevision = "302d78f00e6fdb50a1064059df7c392b735e9d05"
-$modelBase = "https://huggingface.co/JustFrederik/nllb-200-distilled-600M-ct2-int8/resolve/$modelRevision"
+$modelBase = "https://hf-mirror.com/JustFrederik/nllb-200-distilled-600M-ct2-int8/resolve/$modelRevision"
 $makeCommand = ""
 $cmakeGenerator = ""
 if ($CCompiler -match "(?i)(^|[\\/])gcc(\.exe)?$") {
@@ -105,17 +105,17 @@ function Fetch-Submodule([string]$Destination, [string]$Url) {
     Remove-Item $archive -Force
 }
 
-Fetch-Source "ctranslate2" "https://github.com/OpenNMT/CTranslate2/archive/refs/tags/v4.6.0.tar.gz"
-Fetch-Source "sentencepiece" "https://github.com/google/sentencepiece/archive/refs/tags/v0.2.0.tar.gz"
-Fetch-Source "fastText" "https://github.com/facebookresearch/fastText/archive/refs/tags/v0.9.2.tar.gz"
+Fetch-Source "ctranslate2" "https://gh-proxy.com/https://github.com/OpenNMT/CTranslate2/archive/refs/tags/v4.6.0.tar.gz"
+Fetch-Source "sentencepiece" "https://gh-proxy.com/https://github.com/google/sentencepiece/archive/refs/tags/v0.2.0.tar.gz"
+Fetch-Source "fastText" "https://gh-proxy.com/https://github.com/facebookresearch/fastText/archive/refs/tags/v0.9.2.tar.gz"
 Fetch-Submodule (Join-Path $sourceRoot "ctranslate2\third_party\spdlog") `
-    "https://github.com/gabime/spdlog/archive/76fb40d95455f249bd70824ecfcae7a8f0930fa3.tar.gz"
+    "https://gh-proxy.com/https://github.com/gabime/spdlog/archive/76fb40d95455f249bd70824ecfcae7a8f0930fa3.tar.gz"
 Fetch-Submodule (Join-Path $sourceRoot "ctranslate2\third_party\cpu_features") `
-    "https://github.com/google/cpu_features/archive/8a494eb1e158ec2050e5f699a504fbc9b896a43b.tar.gz"
+    "https://gh-proxy.com/https://github.com/google/cpu_features/archive/8a494eb1e158ec2050e5f699a504fbc9b896a43b.tar.gz"
 Fetch-Submodule (Join-Path $sourceRoot "ctranslate2\third_party\ruy") `
-    "https://github.com/google/ruy/archive/363f252289fb7a1fba1703d99196524698cb884d.tar.gz"
+    "https://gh-proxy.com/https://github.com/google/ruy/archive/363f252289fb7a1fba1703d99196524698cb884d.tar.gz"
 Fetch-Submodule (Join-Path $sourceRoot "ctranslate2\third_party\ruy\third_party\cpuinfo") `
-    "https://github.com/pytorch/cpuinfo/archive/082deffc80ce517f81dc2f3aebe6ba671fcd09c9.tar.gz"
+    "https://gh-proxy.com/https://github.com/pytorch/cpuinfo/archive/082deffc80ce517f81dc2f3aebe6ba671fcd09c9.tar.gz"
 $fastTextCmake = Join-Path $sourceRoot "fastText\CMakeLists.txt"
 $fastTextContents = Get-Content -Raw $fastTextCmake
 $fastTextContents = $fastTextContents.Replace(" -march=native", "")
@@ -128,8 +128,21 @@ if ($fastTextArgsContents -notmatch '#include <cstdint>') {
     Set-Content -NoNewline -Encoding UTF8 $fastTextArgs $fastTextArgsContents
 }
 
+# MinGW 下 ctranslate2 的 thread_local ruy::Context 在 worker 线程退出时析构会崩溃
+# (ruy::Context::~Context -> delete impl_ 触发线程池析构重入)。改为堆分配并有意泄漏。
+$ct2Backend = Join-Path $sourceRoot "ctranslate2\src\cpu\backend.cc"
+$ct2BackendContents = Get-Content -Raw $ct2Backend
+if ($ct2BackendContents -match 'static thread_local ruy::Context context;') {
+    $ct2BackendContents = $ct2BackendContents.Replace(
+        'static thread_local ruy::Context context;',
+        'static thread_local ruy::Context *context = new ruy::Context();')
+    $ct2BackendContents = $ct2BackendContents.Replace(
+        'return &context;', 'return context;')
+    Set-Content -NoNewline -Encoding UTF8 $ct2Backend $ct2BackendContents
+}
+
 $readyMarkers = @(
-    @{Name = "ctranslate2"; Options = @("-DWITH_MKL=OFF", "-DWITH_DNNL=OFF", "-DWITH_OPENBLAS=OFF", "-DWITH_RUY=ON", "-DWITH_CUDA=OFF", "-DOPENMP_RUNTIME=NONE", "-DBUILD_TESTS=OFF", "-DBUILD_CLI=OFF")},
+    @{Name = "ctranslate2"; Options = @("-DWITH_MKL=OFF", "-DWITH_DNNL=OFF", "-DWITH_OPENBLAS=OFF", "-DWITH_RUY=ON", "-DWITH_CUDA=OFF", "-DOPENMP_RUNTIME=NONE", "-DBUILD_TESTS=OFF", "-DBUILD_CLI=OFF", "-DENABLE_CPU_DISPATCH=OFF")},
     @{Name = "sentencepiece"; Options = @("-DSPM_ENABLE_SHARED=ON", "-DSPM_ENABLE_TCMALLOC=OFF", "-DSPM_USE_BUILTIN_PROTOBUF=ON", "-DSPM_BUILD_TEST=OFF")},
     @{Name = "fastText"; Options = @("-DBUILD_TESTS=OFF")}
 )
@@ -146,7 +159,7 @@ function Fetch-Asset([string]$Url, [string]$Destination, [string]$ExpectedSha256
     if (-not (Test-Path $Destination)) {
         $temporaryFile = "$Destination.download"
         & curl.exe --http1.1 --fail --location --retry 5 --retry-all-errors `
-            --retry-delay 2 --max-time 300 --output $temporaryFile $Url
+            --retry-delay 2 --max-time 1800 --output $temporaryFile $Url
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to download $(Split-Path -Leaf $Destination)."
         }

@@ -193,7 +193,6 @@ private:
     QAction  *showMenuAction;
 
     ScreenshotTool *screenshotTool; // 截图工具
-    QPushButton *m_aiImageButton = nullptr; // AI 文生图入口
     AiImageChatDialog *m_aiImageDialog = nullptr;
     BatchImageTranslateWidget *m_batchTranslateWidget = nullptr; // 批量图片翻译回贴控件
 

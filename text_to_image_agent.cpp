@@ -10,11 +10,15 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QUuid>
-#include <webp/decode.h>
 
 #include <vector>
+#ifdef OCR_HAVE_WEBP
+#include <webp/decode.h>
+#endif
+#ifdef OCR_HAVE_OPENCV
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#endif
 
 TextToImageAgent::TextToImageAgent(QObject *parent)
     : QObject(parent)
@@ -239,6 +243,7 @@ static QImage decodeImageBytes(const QByteArray &raw)
     if (!image.isNull())
         return image;
 
+#ifdef OCR_HAVE_WEBP
     // WebP 兜底（Qt 可能未打包 webp 图片插件，直接走系统 libwebp）。
     int width = 0;
     int height = 0;
@@ -252,7 +257,9 @@ static QImage decodeImageBytes(const QByteArray &raw)
             return image;
         }
     }
+#endif
 
+#ifdef OCR_HAVE_OPENCV
     // OpenCV 兜底：覆盖 PNG/JPEG/WebP/BMP/TIFF 等，且不依赖 Qt 图片插件。
     const std::vector<uchar> buf(raw.constData(), raw.constData() + raw.size());
     cv::Mat mat = cv::imdecode(buf, cv::IMREAD_UNCHANGED);
@@ -274,6 +281,7 @@ static QImage decodeImageBytes(const QByteArray &raw)
                        static_cast<int>(mat.step), fmt).copy();
         return image;
     }
+#endif
 
     return QImage();
 }

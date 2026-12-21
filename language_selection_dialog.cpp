@@ -145,6 +145,11 @@ LanguageSelectionDialog::LanguageSelectionDialog(QWidget *parent)
             // 扩展客户区到边框
             MARGINS margins = {-1, -1, -1, -1};
             DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+            // 关闭 Windows 11 的窗口圆角，保持直角边框
+            DWORD cornerPreference = 1; // DWMWCP_DONOTROUND
+            DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */,
+                                  &cornerPreference, sizeof(cornerPreference));
         }
     });
 #endif
@@ -166,7 +171,7 @@ void LanguageSelectionDialog::paintEvent(QPaintEvent *event)
     QRect rect = this->rect();
     int width = rect.width();
     int height = rect.height();
-    int borderRadius = 20; // 圆角半径
+    int borderRadius = 0; // 直角边框
 #ifndef Q_OS_WIN
     painter.fillRect(rect, Qt::white);
 #endif
@@ -391,51 +396,25 @@ void LanguageSelectionDialog::initUI()
     QHBoxLayout *buttonLayout = new QHBoxLayout();
     buttonLayout->setSpacing(15);
     
+    // 与主窗口按钮一致的直角白底边框样式
+    const QString dialogButtonStyle = QStringLiteral(
+        "QPushButton { "
+        "  background-color: white; "
+        "  color: black; "
+        "  border: 1px solid #c8c8c8; "
+        "  border-radius: 0px; "
+        "  padding: 8px 24px; "
+        "  font-weight: bold; "
+        "  font-size: 14px; "
+        "}"
+        "QPushButton:hover { background-color: #eef2f7; border-color: #8ab4e8; }"
+        "QPushButton:pressed { background-color: #dce6f5; }");
+
     QPushButton *okButton = new QPushButton("确定");
-    okButton->setStyleSheet("QPushButton { "
-                               "background-color: rgba(255, 255, 255, 0.95); "
-                               "color: black; "
-                               "border: none; "
-                               "border-radius: 8px; "
-                               "padding: 12px 24px; "
-                               "font-weight: bold; "
-                               "font-size: 14px; "
-                               "box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.3), "
-                               "            inset 1px 1px 2px rgba(255, 255, 255, 0.2); "
-                           "}"
-                           "QPushButton:hover { "
-                               "background-color: rgba(255, 255, 255, 1); "
-                               "box-shadow: 3px 3px 8px rgba(0, 0, 0, 0.4), "
-                               "            inset 1px 1px 2px rgba(255, 255, 255, 0.2); "
-                           "}"
-                           "QPushButton:pressed { "
-                               "box-shadow: 1px 1px 4px rgba(0, 0, 0, 0.2), "
-                               "            inset 2px 2px 4px rgba(0, 0, 0, 0.3); "
-                               "transform: translateY(1px); "
-                           "}");
+    okButton->setStyleSheet(dialogButtonStyle);
     
     QPushButton *cancelButton = new QPushButton("取消");
-    cancelButton->setStyleSheet("QPushButton { "
-                                 "background-color: rgba(255, 255, 255, 0.95); "
-                                 "color: black; "
-                                 "border: none; "
-                                 "border-radius: 8px; "
-                                 "padding: 12px 24px; "
-                                 "font-weight: bold; "
-                                 "font-size: 14px; "
-                                 "box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.2), "
-                                 "            inset 1px 1px 2px rgba(0, 0, 0, 0.1); "
-                             "}"
-                             "QPushButton:hover { "
-                                 "background-color: rgba(255, 255, 255, 1); "
-                                 "box-shadow: 3px 3px 8px rgba(0, 0, 0, 0.3), "
-                                 "            inset 1px 1px 2px rgba(0, 0, 0, 0.1); "
-                             "}"
-                             "QPushButton:pressed { "
-                                 "box-shadow: 1px 1px 4px rgba(0, 0, 0, 0.1), "
-                                 "            inset 2px 2px 4px rgba(0, 0, 0, 0.2); "
-                                 "transform: translateY(1px); "
-                             "}");
+    cancelButton->setStyleSheet(dialogButtonStyle);
     
     buttonLayout->addStretch();
     buttonLayout->addWidget(okButton);
@@ -516,18 +495,7 @@ void LanguageSelectionDialog::initUI()
     QHBoxLayout *apiButtonLayout = new QHBoxLayout();
     apiButtonLayout->setSpacing(15);
     QPushButton *copyApiButton = new QPushButton("复制接口说明");
-    copyApiButton->setStyleSheet(
-        "QPushButton { "
-        "background-color: rgba(255, 255, 255, 0.95); "
-        "color: black; "
-        "border: none; "
-        "border-radius: 8px; "
-        "padding: 12px 24px; "
-        "font-weight: bold; "
-        "font-size: 14px; "
-        "}"
-        "QPushButton:hover { background-color: rgba(255, 255, 255, 1); }"
-        "QPushButton:pressed { background-color: rgba(235, 235, 235, 1); }");
+    copyApiButton->setStyleSheet(dialogButtonStyle);
     connect(copyApiButton, &QPushButton::clicked, this, [apiPlainText]() {
         if (QClipboard *clipboard = QApplication::clipboard())
             clipboard->setText(apiPlainText);
@@ -582,7 +550,7 @@ void LanguageSelectionDialog::initUI()
         "QTabWidget::pane { border: none; background: transparent; }"
         "QTabBar::tab { background: rgba(255, 255, 255, 0.55); color: black; "
         "padding: 8px 20px; font-weight: bold; font-size: 14px; "
-        "border-radius: 8px; margin-right: 6px; }"
+        "border-radius: 0px; margin-right: 6px; }"
         "QTabBar::tab:selected { background: rgba(255, 255, 255, 0.95); }"
         "QTabBar::tab:hover { background: rgba(255, 255, 255, 0.8); }");
     tabWidget->addTab(languagePage, "语言选择");

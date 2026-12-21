@@ -1,6 +1,6 @@
 QT += core
-CONFIG += console c++17
-CONFIG -= app_bundle
+CONFIG += console c++17 release
+CONFIG -= app_bundle debug debug_and_release
 TEMPLATE = app
 TARGET = translation_worker
 

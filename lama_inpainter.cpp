@@ -84,6 +84,8 @@ LamaInpainter::~LamaInpainter()
     releaseSession();
 }
 
+#ifdef OCR_HAVE_ONNXRUNTIME
+
 void LamaInpainter::releaseSession()
 {
     if (!api_)
@@ -359,3 +361,30 @@ QImage LamaInpainter::inpaint(const QImage &image, const QImage &maskGray)
     }
     return composite;
 }
+
+#else
+
+void LamaInpainter::releaseSession()
+{
+}
+
+bool LamaInpainter::loadModel(const QString &modelPath)
+{
+    Q_UNUSED(modelPath);
+    qWarning() << "LaMa 图像修复不可用：当前平台未链接 ONNX Runtime";
+    return false;
+}
+
+bool LamaInpainter::isReady() const
+{
+    return false;
+}
+
+QImage LamaInpainter::inpaint(const QImage &image, const QImage &maskGray)
+{
+    Q_UNUSED(image);
+    Q_UNUSED(maskGray);
+    return QImage();
+}
+
+#endif

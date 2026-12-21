@@ -113,7 +113,6 @@ QCustomImage::QCustomImage(int width, int height)
         width=originalImage.width();
         height=originalImage.height();
         rect.setSize(QSizeF(width, height));
-        qDebug() << "纳入新文件";
         now++;
         return 0;
     }
@@ -131,7 +130,6 @@ QCustomImage::QCustomImage(int width, int height)
             image = originalImage.scaled(newWidth, newHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
             update();
             emit refresh_signals();
-            qDebug()<<"后一个文件";
             return 0;
         }
         return -1;
@@ -150,7 +148,6 @@ QCustomImage::QCustomImage(int width, int height)
             image = originalImage.scaled(newWidth, newHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
             update();
             emit refresh_signals();
-            qDebug()<<"前一个文件";
             return 0;
         }
         return -1;
@@ -212,7 +209,6 @@ QCustomImage::QCustomImage(int width, int height)
             foregroundColor.setAlpha(0); // 设置为透明
         else
             foregroundColor.setAlpha(255); //
-        qDebug() << "修改前景色";
     }
     QColor QCustomImage::getforegroundColor()
     {
@@ -225,7 +221,6 @@ QCustomImage::QCustomImage(int width, int height)
             backgroundColor.setAlpha(0); // 设置为透明
         else
             backgroundColor.setAlpha(255); //
-        qDebug() << "修改背景色";
     }
     QColor QCustomImage::getbackgroundColr()
     {
@@ -260,7 +255,6 @@ QCustomImage::QCustomImage(int width, int height)
             emit refresh_signals();
         } else {
             // 处理缩放失败的情况，比如显示错误信息
-            qDebug() << "图像缩放失败";
             // 可以选择显示默认图像或者采取其他措施
         }
     }
@@ -436,7 +430,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup=originalImage;
             addimage();
         }
-        qDebug()<<"画直线";
     }
     void QCustomImage::painting_right_circle(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -485,7 +478,6 @@ QCustomImage::QCustomImage(int width, int height)
             addimage();
             update();
         }
-        qDebug() << "画正圆（现在是随矩形边长变化且位置在左上角与边相切的圆）";
     }
     void QCustomImage::painting_ellipse(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -537,7 +529,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画椭圆";
     }
     void QCustomImage::painting_isosceles_triangle(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -593,7 +584,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画等腰三角形";
     }
     void QCustomImage::painting_right_triangle(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -649,7 +639,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画直角三角形";
     }
     void QCustomImage::painting_right_rectangle(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -700,7 +689,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画直角矩形";
     }
     void QCustomImage::painting_rounded_rectangle(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -751,7 +739,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画圆角矩形";
     }
     void QCustomImage::painting_diamond(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -808,7 +795,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画菱形";
     }
     void QCustomImage::painting_hexagon(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -885,7 +871,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画六边形";
     }
     void QCustomImage::painting_four_pointed_star(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -952,7 +937,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画四角星";
     }
     void QCustomImage::painting_five_pointed_star(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -1036,7 +1020,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画五角星";
     }
     void QCustomImage::painting_six_pointed_star(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -1120,7 +1103,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画六角星";
     }
     /*
     void painting_heart(QGraphicsSceneMouseEvent *event, int mouse)
@@ -1188,7 +1170,6 @@ QCustomImage::QCustomImage(int width, int height)
         {
             backup = originalImage;
         }
-        qDebug() << "画心形";
     }
 */
     void QCustomImage::painting_lightning(QGraphicsSceneMouseEvent *event, int mouse)
@@ -1248,7 +1229,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画闪电";
     }
     void QCustomImage::painting_left(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -1307,7 +1287,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画左箭头";
     }
     void QCustomImage::painting_right(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -1366,7 +1345,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画右箭头";
     }
     void QCustomImage::painting_top(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -1426,7 +1404,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画上箭头";
     }
     void QCustomImage::painting_bottom(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -1486,7 +1463,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画下箭头";
     }
     void QCustomImage::painting_rounded_rectangle_annotation(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -1557,7 +1533,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画圆角矩形注释";
     }
     void QCustomImage::painting_cloud_annotation(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -1621,7 +1596,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画云注释";
     }
     void  QCustomImage::printing_circle_annotation(QGraphicsSceneMouseEvent *event, int mouse)
     {
@@ -1689,7 +1663,6 @@ QCustomImage::QCustomImage(int width, int height)
             backup = originalImage;
             addimage();
         }
-        qDebug() << "画圆形注释";
     }
     void QCustomImage::size()
     {
@@ -1707,15 +1680,11 @@ QCustomImage::QCustomImage(int width, int height)
                 // 根据百分比计算新的尺寸
                 width = static_cast<int>(static_cast<double>(dialog.getpercentage_x()) / 100 * width);
                 height = static_cast<int>(static_cast<double>(dialog.getpercentage_y()) / 100 * height);
-                qDebug() << "比率" << width;
-                qDebug() << "比率" << height;
             }
             else {
                 // 获取用户输入的像素尺寸
                 width = dialog.getpixel_x();
                 height = dialog.getpixel_y();
-                qDebug() << "像素" << width;
-                qDebug() << "像素" << height;
             }
 
             // 缩放原始图像，注意这里可能需要考虑是否要保留原始图像的备份
@@ -1736,10 +1705,8 @@ QCustomImage::QCustomImage(int width, int height)
             if (color_lacotion.x() >= 0 && color_lacotion.x() < originalImage.width()*image_factor &&
                 color_lacotion.y() >= 0 && color_lacotion.y() < originalImage.height()*image_factor) {
                 QColor color = originalImage.pixel(color_lacotion.rx(), color_lacotion.ry());
-                qDebug() << "颜色值：" << color.red() << color.green() << color.blue();
                 emit change_color_signals(color);
             } else {
-                qDebug() << "点击位置超出图像范围";
             }
         }
     }
@@ -2165,7 +2132,6 @@ QCustomImage::QCustomImage(int width, int height)
         // 创建一个 45 度的旋转变换
         QTransform transform;
         transform.rotate(90);
-        qDebug()<<"右旋";
 
         // 对图像应用旋转
         originalImage = originalImage.transformed(transform, Qt::SmoothTransformation);
@@ -2178,7 +2144,6 @@ QCustomImage::QCustomImage(int width, int height)
         // 创建一个 -90 度的旋转变换（左旋转）
         QTransform transform;
         transform.rotate(-90);
-        qDebug()<<"左旋";
         // 对图像应用旋转
         originalImage = originalImage.transformed(transform, Qt::SmoothTransformation);
         image = originalImage;
