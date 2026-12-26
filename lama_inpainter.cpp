@@ -134,8 +134,14 @@ bool LamaInpainter::loadModel(const QString &modelPath)
     api_->SetIntraOpNumThreads(sessionOptions_, 4);
     api_->SetSessionGraphOptimizationLevel(sessionOptions_, ORT_ENABLE_ALL);
 
+#ifdef _WIN32
+    // Windows 下 ONNX Runtime 的路径参数为宽字符
+    const std::wstring pathWide = modelPath.toStdWString();
+    status = api_->CreateSession(env_, pathWide.c_str(), sessionOptions_, &session_);
+#else
     const QByteArray pathUtf8 = modelPath.toUtf8();
     status = api_->CreateSession(env_, pathUtf8.constData(), sessionOptions_, &session_);
+#endif
     if (status) {
         if (const char *m = api_->GetErrorMessage(status)) qWarning() << m;
         api_->ReleaseStatus(status);
@@ -311,13 +317,20 @@ QImage LamaInpainter::inpaint(const QImage &image, const QImage &maskGray)
         return fail("GetTensorMutableData");
     }
 
+    // 不同来源的 LaMa ONNX 模型输出量纲不同：有的为 0~1，有的为 0~255，按最大值自动判断
+    float maxOutput = 0.0f;
+    const int64_t totalValues = static_cast<int64_t>(3) * HW;
+    for (int64_t i = 0; i < totalValues; ++i)
+        maxOutput = std::max(maxOutput, outData[i]);
+    const float outputScale = maxOutput > 2.0f ? (1.0f / 255.0f) : 1.0f;
+
     QImage result(W, H, QImage::Format_RGB888);
     for (int y = 0; y < H; ++y) {
         uchar *line = result.scanLine(y);
         for (int x = 0; x < W; ++x) {
-            float r = outData[0 * HW + y * W + x];
-            float g = outData[1 * HW + y * W + x];
-            float b = outData[2 * HW + y * W + x];
+            float r = outData[0 * HW + y * W + x] * outputScale;
+            float g = outData[1 * HW + y * W + x] * outputScale;
+            float b = outData[2 * HW + y * W + x] * outputScale;
             r = std::min(1.0f, std::max(0.0f, r));
             g = std::min(1.0f, std::max(0.0f, g));
             b = std::min(1.0f, std::max(0.0f, b));

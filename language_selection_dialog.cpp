@@ -553,6 +553,40 @@ void LanguageSelectionDialog::initUI()
         "border-radius: 0px; margin-right: 6px; }"
         "QTabBar::tab:selected { background: rgba(255, 255, 255, 0.95); }"
         "QTabBar::tab:hover { background: rgba(255, 255, 255, 0.8); }");
+    // 使用帮助页：说明文字翻译回贴流程与各按钮作用
+    QTextBrowser *helpBrowser = new QTextBrowser(this);
+    helpBrowser->setOpenExternalLinks(false);
+    helpBrowser->setStyleSheet(
+        "QTextBrowser { background: rgba(255, 255, 255, 0.92); border: none; "
+        "padding: 8px; color: black; font-size: 13px; }");
+    helpBrowser->setHtml(QString::fromUtf8(R"HTML(
+<h2>使用帮助</h2>
+<h3>一、文字翻译回贴（核心功能）</h3>
+<ol>
+<li><b>打开图片</b>：通过「文件 → 打开」选择要翻译的漫画/图片。</li>
+<li><b>选择原文语言</b>：点击右上角齿轮「设置」按钮，在「语言选择」页勾选图片里的文字语言（日文竖排漫画选「日语（竖排）」，英文漫画选「英文」），点确定。</li>
+<li><b>开始识别</b>：点击工具栏的「OCR/识别」按钮，程序会自动把图片按气泡划分成文字区域（一个气泡 = 一段话），并统计每块文字的背景主色做纯色化处理，让识别更准。</li>
+<li><b>选择译文语言</b>：识别完成后右侧文本面板下方会出现「翻译目标语言」下拉框，选择「中文(简体)」等目标语言。</li>
+<li><b>回贴到图片</b>：点击文本面板右下方的「回贴到图片」按钮，程序会自动：离线翻译 → 修复擦除原文背景 → 把译文按气泡贴回图片。处理中桌面通知窗口会一直显示进度，完成后可预览并应用。</li>
+<li><b>批量处理</b>：右侧「批量图片翻译回贴」控件可对整个文件夹的图片批量执行同样的流程。</li>
+</ol>
+<h3>二、对比度与锐化按钮（CV 预处理）</h3>
+<ul>
+<li><b>「对比」按钮</b>（左侧工具栏文字按钮）：自动对比度增强——按亮度分布拉伸对比度，让偏灰、偏暗、发白的图片文字更清晰；可撤销。</li>
+<li><b>「锐化」按钮</b>（左侧工具栏图标按钮）：轻度锐化当前图片，让发虚的线条和字迹更锐利；可撤销。</li>
+<li><b>OCR 自动处理</b>：识别时程序还会对每个文字区域自动做背景纯色化与自适应二值化，无需手动操作。</li>
+<li>注意：对比度、锐化可以各点一次配合使用，但不要反复叠加，过度处理会产生噪点反而降低识别率；图片本来清晰时保持原图即可。</li>
+</ul>
+<h3>三、小提示</h3>
+<ul>
+<li>气泡外的拟声词、页边版权小字可能不会被识别，属正常现象。</li>
+<li>竖排日文建议选「日语（竖排）」，横排日文选「日语」。</li>
+<li>翻译为离线模型，不需要联网；首次加载模型会稍慢。</li>
+<li>窗口大小已按屏幕自动适配，小屏幕也不会超出显示范围。</li>
+</ul>
+)HTML"));
+    tabWidget->addTab(helpBrowser, "使用帮助");
+
     tabWidget->addTab(languagePage, "语言选择");
     tabWidget->addTab(apiPage, "接口");
     tabWidget->addTab(uiLanguagePage, "语言");

@@ -114,6 +114,18 @@ Fetch-Submodule (Join-Path $sourceRoot "ctranslate2\third_party\cpu_features") `
     "https://gh-proxy.com/https://github.com/google/cpu_features/archive/8a494eb1e158ec2050e5f699a504fbc9b896a43b.tar.gz"
 Fetch-Submodule (Join-Path $sourceRoot "ctranslate2\third_party\ruy") `
     "https://gh-proxy.com/https://github.com/google/ruy/archive/363f252289fb7a1fba1703d99196524698cb884d.tar.gz"
+# Windows 下 CMake 的 CMAKE_SYSTEM_PROCESSOR 为 "AMD64"，Ruy 的大小写敏感判断会导致
+# AVX2/AVX512 内核没有带上 -mavx2，退化为极慢的标量实现（翻译慢约 10 倍）。
+$ruyCmake = Join-Path $sourceRoot "ctranslate2\third_party\ruy\ruy\CMakeLists.txt"
+if (Test-Path $ruyCmake) {
+    $ruyContents = Get-Content -Raw $ruyCmake
+    $ruyOldCondition = "(CMAKE_SYSTEM_PROCESSOR STREQUAL x86_64 OR CMAKE_SYSTEM_PROCESSOR STREQUAL amd64)"
+    if ($ruyContents.Contains($ruyOldCondition)) {
+        $ruyContents = $ruyContents.Replace($ruyOldCondition,
+            'CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|X86_64|amd64|AMD64|Amd64)$"')
+        Set-Content -NoNewline -Encoding UTF8 $ruyCmake $ruyContents
+    }
+}
 Fetch-Submodule (Join-Path $sourceRoot "ctranslate2\third_party\ruy\third_party\cpuinfo") `
     "https://gh-proxy.com/https://github.com/pytorch/cpuinfo/archive/082deffc80ce517f81dc2f3aebe6ba671fcd09c9.tar.gz"
 $fastTextCmake = Join-Path $sourceRoot "fastText\CMakeLists.txt"
@@ -190,10 +202,19 @@ Fetch-Asset "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.f
     "8f3472cfe8738a7b6099e8e999c3cbfae0dcd15696aac7d7738a8039db603e83"
 
 Copy-Item (Join-Path $installRoot "include\*") (Join-Path $translationDir "include") -Recurse -Force
-Copy-Item (Join-Path $installRoot "lib\*") (Join-Path $translationDir "lib") -Recurse -Force
+try {
+    Copy-Item (Join-Path $installRoot "lib\*") (Join-Path $translationDir "lib") -Recurse -Force -ErrorAction Stop
+} catch [System.IO.IOException] {
+    Write-Warning "Skip locked file(s) in lib: $($_.Exception.Message)"
+}
 if (Test-Path (Join-Path $installRoot "bin")) {
-    Get-ChildItem (Join-Path $installRoot "bin") -Filter "*.dll" |
-        Copy-Item -Destination (Join-Path $translationDir "lib") -Force
+    Get-ChildItem (Join-Path $installRoot "bin") -Filter "*.dll" | ForEach-Object {
+        try {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $translationDir "lib") -Force -ErrorAction Stop
+        } catch [System.IO.IOException] {
+            Write-Warning "Skip locked file: $($_.Name)"
+        }
+    }
 }
 
 $workerBuild = Join-Path $buildRoot "worker-build"

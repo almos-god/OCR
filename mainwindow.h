@@ -81,6 +81,7 @@ public:
     MainWindow(QWidget *parent = nullptr);
     ~MainWindow();
     void showFloatingMessage(const QString &message, int timeout);
+    void hideFloatingMessage();
     QString runOcrPreprocessingDiagnostics(const QImage &image,
                                           const QStringList &languageCodes);
     QString runPageTranslationDiagnostics(const QImage &image,
@@ -144,6 +145,9 @@ private:
         const QImage &image, const QStringList &languageCodes,
         OcrPreprocessingMode mode = OcrPreprocessingMode::Baseline,
         QStringList *diagnostics = nullptr);
+    OcrBlockResult performOcrBubbleRegions(
+        const QImage &image, const QStringList &languageCodes,
+        OcrPreprocessingMode mode, QStringList *diagnostics);
     OcrBlockResult performOcrBlocksFromOpenCvCandidates(
         const QImage &image, const QStringList &languageCodes,
         OcrPreprocessingMode mode, QStringList *diagnostics);

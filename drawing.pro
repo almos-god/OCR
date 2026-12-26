@@ -3,7 +3,6 @@ QT       += core gui network concurrent
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
 CONFIG += c++17
-CONFIG += skip_translation_assets
 
 DEFINES += QT_DEPRECATED_WARNINGS
 
@@ -80,6 +79,10 @@ win32 {
     # Windows 发行包使用仓库中的 Tesseract DLL。
     INCLUDEPATH += $$PWD/bin/include
     LIBS += -L$$PWD/bin -ltesseract55 -lDwmapi
+
+    # LaMa 图像修复：链接 ONNX Runtime（Windows 发行包）
+    LIBS += -L$$PWD/third_party/onnxruntime/lib -lonnxruntime
+    DEFINES += OCR_HAVE_ONNXRUNTIME
 }
 
 freebsd {
@@ -115,9 +118,16 @@ unix:!win32:!freebsd {
 }
 
 win32 {
-    QMAKE_POST_LINK += $$quote(powershell -NoProfile -ExecutionPolicy Bypass -File "$$PWD\\scripts\\copy-tessdata.ps1" "$$OUT_PWD")
+    CONFIG(debug, debug|release) {
+        DEPLOY_DIR = $$OUT_PWD/debug
+    }
+    CONFIG(release, debug|release) {
+        DEPLOY_DIR = $$OUT_PWD/release
+    }
+    QMAKE_POST_LINK += $$quote(powershell -NoProfile -ExecutionPolicy Bypass -File "$$PWD\\scripts\\copy-tessdata.ps1" "$$DEPLOY_DIR")
+    QMAKE_POST_LINK += $$quote( && powershell -NoProfile -ExecutionPolicy Bypass -File "$$PWD\\scripts\\copy-lama-assets.ps1" "$$DEPLOY_DIR")
     !contains(CONFIG, skip_translation_assets) {
-        QMAKE_POST_LINK += $$quote( && powershell -NoProfile -ExecutionPolicy Bypass -File "$$PWD\\scripts\\prepare-translation-assets.ps1" "$$OUT_PWD" "$$QMAKE_CC" "$$QMAKE_CXX")
+        QMAKE_POST_LINK += $$quote( && powershell -NoProfile -ExecutionPolicy Bypass -File "$$PWD\\scripts\\prepare-translation-assets.ps1" "$$DEPLOY_DIR" "$$QMAKE_CC" "$$QMAKE_CXX")
     }
 }
 

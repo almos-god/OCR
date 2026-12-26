@@ -62,10 +62,22 @@ void NotificationWindow::showMessage(const QString &message,
     setGeometry(x, y, width, height);
     show();
     raise();
-    activateWindow();
+
+    // 常驻模式（timeout <= 0）：不自动隐藏，由 hideMessage() 关闭
+    if (timeoutMilliseconds <= 0)
+        return;
 
     const int safeTimeout = qMax(0, timeoutMilliseconds);
     if (safeTimeout > 500)
         m_fadeTimer.start(safeTimeout - 500);
     m_hideTimer.start(safeTimeout);
+}
+
+void NotificationWindow::hideMessage()
+{
+    m_hideTimer.stop();
+    m_fadeTimer.stop();
+    m_fadeAnimation.stop();
+    setWindowOpacity(1.0);
+    hide();
 }
