@@ -15,6 +15,10 @@ LIBS += -L$$TRANSLATION_DEPS_ROOT/lib \
         -lsentencepiece \
         -lfasttext
 
+# OpenMP 并行：每个气泡一个线程并行翻译
+QMAKE_CXXFLAGS += -fopenmp
+LIBS += -fopenmp
+
 DESTDIR = $$TRANSLATION_OUTPUT_DIR
 
 unix {

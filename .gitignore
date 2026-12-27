@@ -1,6 +1,12 @@
 # ---- Build & IDE cache (Qt / C++) ----
 build/
 .qtc_clangd/
+.qtcreator/
+
+# qmake 平台相关 Makefile 与影子构建目录
+Makefile.Debug
+Makefile.Release
+release/
 
 # Qt generated files
 ui_*.h
@@ -26,5 +32,12 @@ plugins/
 # LaMa 测试产物
 models/test_*.png
 
+# 模型与缓存（体积大，不入库；运行时按需下载/生成）
+models/*.onnx
+cache/
+
 # 本地 AI 配置（可能包含 API Key，不应提交）
 ai_image_config.bin
+
+# 检测分析报告（包含内部测试数据，不公开、不提交）
+检测分析报告.md

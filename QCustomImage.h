@@ -119,6 +119,10 @@ public:
     int getwidth();
     int getheight();
     QImage getImage() const;
+    // OCR 用图：手动锐化前的原图（锐化只影响显示/回贴，不参与 OCR 识别，避免锐化白边破坏小字识别）
+    QImage getOcrImage() const;
+    // 应用手动锐化结果：显示用新图，OCR 仍用锐化前的原图
+    void applySharpenedImage(const QImage &newimage);
 
     // QGraphicsItem 重写
     QPainterPath shape() const override;
@@ -148,6 +152,7 @@ private:
     QImage image;
     // 实际图像
     QImage originalImage;
+    QImage ocrSourceImage; // 手动锐化前保留的原图，OCR 优先使用；普通编辑/换图时清空
     // 备份图形
     QImage backup;
     // 前景色

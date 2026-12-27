@@ -238,6 +238,7 @@ QCustomImage::QCustomImage(int width, int height)
         textItems.clear();
         activeTextIndex = -1;
         this->originalImage = newimage;
+        ocrSourceImage = QImage();
         buffer.clear();
         now=0;
         buffer.push_back(originalImage);
@@ -263,6 +264,30 @@ QCustomImage::QCustomImage(int width, int height)
         if (newimage.isNull())
             return;
 
+        QImage pixelImage = newimage;
+        pixelImage.setDevicePixelRatio(1.0);
+        prepareGeometryChange();
+        originalImage = pixelImage;
+        ocrSourceImage = QImage();
+        addimage();
+        const int scaledWidth = static_cast<int>(width * image_factor);
+        const int scaledHeight = static_cast<int>(height * image_factor);
+        image = originalImage.scaled(scaledWidth, scaledHeight,
+                                     Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        rect.setSize(QSizeF(scaledWidth, scaledHeight));
+        update();
+        emit refresh_signals();
+    }
+    QImage QCustomImage::getOcrImage() const
+    {
+        return ocrSourceImage.isNull() ? originalImage : ocrSourceImage;
+    }
+    void QCustomImage::applySharpenedImage(const QImage &newimage)
+    {
+        if (newimage.isNull())
+            return;
+        if (ocrSourceImage.isNull())
+            ocrSourceImage = originalImage;
         QImage pixelImage = newimage;
         pixelImage.setDevicePixelRatio(1.0);
         prepareGeometryChange();

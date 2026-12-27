@@ -12,6 +12,8 @@
 class LamaInpainter
 {
 public:
+    LamaInpainter() = default;
+    ~LamaInpainter();
     static LamaInpainter &instance();
 
     // 加载模型（model.onnx 的绝对路径），返回是否成功。model.data 须在同目录。
@@ -24,8 +26,6 @@ public:
     QImage inpaint(const QImage &image, const QImage &maskGray);
 
 private:
-    LamaInpainter() = default;
-    ~LamaInpainter();
     LamaInpainter(const LamaInpainter &) = delete;
     LamaInpainter &operator=(const LamaInpainter &) = delete;
 

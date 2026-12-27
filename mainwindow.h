@@ -25,6 +25,7 @@
 #include <QHash>
 #include <QFutureWatcher>
 #include <QMutex>
+#include <QWaitCondition>
 #include <QRect>
 #include <QSet>
 #include <QVector>
@@ -44,6 +45,7 @@ QT_END_NAMESPACE
 class NotificationWindow;
 class AiImageChatDialog;
 class BatchImageTranslateWidget;
+class QTimer;
 
 struct OcrTextRegion
 {
@@ -54,6 +56,7 @@ struct OcrTextRegion
     qreal angleDegrees = 0.0;
     float confidence = 0.0f;
     int lineCount = 0;
+    qreal sourceGlyphHeight = 0.0;
     bool bold = false;
     bool italic = false;
     bool serif = false;
@@ -71,6 +74,36 @@ enum class OcrPreprocessingMode
     Baseline,
     AdaptiveSharpenExperimental,
     EnlargeThenLightSharpen
+};
+
+// 多实例 Tesseract 引擎池：带复杂背景的图片检测出多个气泡/文字区域后，
+// 由多个 Tesseract 实例并行识别（实例数上限默认 4，按需惰性创建并复用）。
+class TessEnginePool
+{
+public:
+    explicit TessEnginePool(int maxInstances = 4);
+    ~TessEnginePool();
+    TessEnginePool(const TessEnginePool &) = delete;
+    TessEnginePool &operator=(const TessEnginePool &) = delete;
+
+    tesseract::TessBaseAPI *acquire(const QStringList &languageCodes, QString &errorMessage);
+    void release(tesseract::TessBaseAPI *api);
+    int maxInstances() const { return m_maxInstances; }
+
+private:
+    struct Entry
+    {
+        tesseract::TessBaseAPI *api = nullptr;
+        QString tessdataPath;
+        QString languages;
+        bool busy = false;
+        bool failed = false;
+    };
+
+    QMutex m_mutex;
+    QWaitCondition m_condition;
+    QVector<Entry> m_entries;
+    int m_maxInstances = 4;
 };
 
 class MainWindow : public QMainWindow
@@ -145,6 +178,9 @@ private:
         const QImage &image, const QStringList &languageCodes,
         OcrPreprocessingMode mode = OcrPreprocessingMode::Baseline,
         QStringList *diagnostics = nullptr);
+    OcrBlockResult performOcrBlocksUncached(
+        const QImage &image, const QStringList &languageCodes,
+        OcrPreprocessingMode mode, QStringList *diagnostics);
     OcrBlockResult performOcrBubbleRegions(
         const QImage &image, const QStringList &languageCodes,
         OcrPreprocessingMode mode, QStringList *diagnostics);
@@ -154,6 +190,9 @@ private:
     OcrBlockResult performOcrTextLinesFromOpenCv(
         const QImage &image, const QStringList &languageCodes,
         OcrPreprocessingMode mode, QStringList *diagnostics);
+    OcrBlockResult performOcrPlainTextPage(
+        const QImage &image, const QStringList &languageCodes,
+        QStringList *diagnostics);
     void startPreOcr();
     void applyOcrResult(const QString &recognizedText);
     void beginImageTranslation(const QImage &source,
@@ -264,6 +303,7 @@ private:
 
     // Tesseract API 实例（作为成员变量，避免重复创建和销毁）
     tesseract::TessBaseAPI* m_tessApi;
+    TessEnginePool m_tessPool;
     QString m_tessdataPath;
     QString m_tessLanguages;
 
@@ -272,6 +312,24 @@ private:
     quint64 m_imageVersion = 0;
     QString m_preOcrCache;
     quint64 m_preOcrCacheVersion = 0;
+
+    // 持久化翻译缓存：按（源语言、目标语言、原文）复用已翻译结果
+    bool fillRegionTranslationsFromCache();
+    bool lookupTranslationCache(const QString &sourceLanguage,
+                                const QString &targetLanguage,
+                                const QString &sourceText,
+                                QString &translation);
+    void storeTranslationCache(const QString &sourceLanguage,
+                               const QString &targetLanguage,
+                               const QString &sourceText,
+                               const QString &translation);
+    void loadTranslationCache();
+    void saveTranslationCache();
+    QHash<QString, QString> m_translationCache;
+    QHash<quint64, QString> m_textTranslationSources;
+    bool m_translationCacheLoaded = false;
+    bool m_translationCacheDirty = false;
+    QTimer *m_translationCacheSaveTimer = nullptr;
 
     void updateOcrControlsGeometry();
     void startTranslationWorker();

@@ -369,13 +369,8 @@ std::vector<QJsonObject> translateItems(
         state.valid = true;
     }
 
-    // 2. 所有句子的分词结果合并成一个批次
-    struct Task {
-        int itemIndex;
-        int sentenceIndex;
-        std::vector<std::string> tokens;
-    };
-    std::vector<Task> tasks;
+    // 2. 按条（气泡）分词：每个气泡的句子单独成组，后续由线程池按气泡并行翻译
+    std::vector<std::vector<std::vector<std::string>>> itemTokens(items.size());
     for (int i = 0; i < items.size(); ++i) {
         if (!states[i].valid)
             continue;
@@ -392,19 +387,38 @@ std::vector<QJsonObject> translateItems(
             sourceTokens.insert(sourceTokens.end(), pieces.begin(), pieces.end());
             sourceTokens.emplace_back("</s>");
             sourceTokens.push_back(states[i].sourceLanguage.toStdString());
-            tasks.push_back({i, j, std::move(sourceTokens)});
+            itemTokens[i].push_back(std::move(sourceTokens));
         }
+        if (!states[i].valid)
+            itemTokens[i].clear();
     }
 
-    // 3. 分批推理：每批内部由 ctranslate2 线程池并行处理
-    for (size_t offset = 0; offset < tasks.size(); offset += kSentenceBatchSize) {
-        const size_t count = std::min<size_t>(kSentenceBatchSize, tasks.size() - offset);
+    // 3. 将所有气泡的句子汇总后分批送入模型：跨气泡合批能提升批处理效率，
+    //    避免每个气泡单独调用一次 translate_batch 造成的排队与批利用率不足。
+    struct PendingSentence
+    {
+        int itemIndex = 0;
+        int sentenceIndex = 0;
+        std::vector<std::string> tokens;
+    };
+    std::vector<PendingSentence> pending;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        if (!states[i].valid)
+            continue;
+        for (int j = 0; j < static_cast<int>(itemTokens[i].size()); ++j)
+            pending.push_back({i, j, std::move(itemTokens[i][j])});
+    }
+
+    for (int offset = 0; offset < static_cast<int>(pending.size());
+         offset += kSentenceBatchSize) {
+        const int count = std::min<int>(
+            kSentenceBatchSize, static_cast<int>(pending.size()) - offset);
         std::vector<std::vector<std::string>> sourceBatch;
         sourceBatch.reserve(count);
         size_t maxTokens = 1;
-        for (size_t k = 0; k < count; ++k) {
-            sourceBatch.push_back(tasks[offset + k].tokens);
-            maxTokens = std::max(maxTokens, tasks[offset + k].tokens.size());
+        for (int k = 0; k < count; ++k) {
+            sourceBatch.push_back(pending[offset + k].tokens);
+            maxTokens = std::max(maxTokens, pending[offset + k].tokens.size());
         }
         const std::vector<std::vector<std::string>> targetPrefix(
             count, std::vector<std::string>{targetLanguage.toStdString()});
@@ -417,13 +431,17 @@ std::vector<QJsonObject> translateItems(
         options.repetition_penalty = 1.15f;
         options.no_repeat_ngram_size = 3;
 
-        const auto results = translator.translate_batch(sourceBatch, targetPrefix, options);
-        for (size_t k = 0; k < count; ++k) {
-            Task &task = tasks[offset + k];
-            ItemState &state = states[task.itemIndex];
-            if (k >= results.size() || results[k].hypotheses.empty())
+        std::vector<ctranslate2::TranslationResult> results;
+        try {
+            results = translator.translate_batch(sourceBatch, targetPrefix, options);
+        } catch (const std::exception &) {
+            continue;
+        }
+        for (int k = 0; k < count; ++k) {
+            if (k >= static_cast<int>(results.size())
+                || results[k].hypotheses.empty()) {
                 continue;
-
+            }
             std::vector<std::string> translatedPieces = results[k].hypotheses.front();
             if (!translatedPieces.empty()
                 && translatedPieces.front() == targetLanguage.toStdString()) {
@@ -439,7 +457,10 @@ std::vector<QJsonObject> translateItems(
             std::string translatedText;
             if (!sentencePiece.Decode(translatedPieces, &translatedText).ok())
                 continue;
-            state.translated[task.sentenceIndex] = QString::fromStdString(translatedText);
+            const PendingSentence &pendingSentence = pending[offset + k];
+            states[pendingSentence.itemIndex]
+                .translated[pendingSentence.sentenceIndex] =
+                QString::fromStdString(translatedText);
         }
     }
 
@@ -491,10 +512,22 @@ int main(int argc, char *argv[])
     }
 
     try {
-        // 显式指定线程数，充分利用多核并行翻译
+        // 跨气泡合批后一次 translate_batch 就能吃满多线程，默认单副本 + 约 3/4 核心数的线程；
+        // 仍可通过 TRANSLATION_REPLICAS 创建多个共享权重的副本（每个副本独立线程）。
+        const unsigned hardwareThreads =
+            std::thread::hardware_concurrency() > 0 ? std::thread::hardware_concurrency() : 4;
+        unsigned replicaCount = 1;
+        const QByteArray replicasEnv = qgetenv("TRANSLATION_REPLICAS");
+        if (!replicasEnv.isEmpty()) {
+            const unsigned requested = replicasEnv.toUInt();
+            if (requested > 0)
+                replicaCount = requested;
+        }
         ctranslate2::ReplicaPoolConfig poolConfig;
-        const unsigned hardwareThreads = std::thread::hardware_concurrency();
-        poolConfig.num_threads_per_replica = hardwareThreads > 0 ? hardwareThreads : 4;
+        poolConfig.num_threads_per_replica =
+            replicaCount > 1
+                ? std::max<unsigned>(1, hardwareThreads / replicaCount)
+                : std::max<unsigned>(1, (hardwareThreads * 3) / 4);
         const QByteArray threadsEnv = qgetenv("TRANSLATION_THREADS");
         if (!threadsEnv.isEmpty()) {
             const unsigned requested = threadsEnv.toUInt();
@@ -507,9 +540,13 @@ int main(int argc, char *argv[])
             computeType = ctranslate2::ComputeType::FLOAT32;
         else if (computeEnv == "int8_float32")
             computeType = ctranslate2::ComputeType::INT8_FLOAT32;
-        ctranslate2::Translator translator(
-            argv[1], ctranslate2::Device::CPU, computeType, {0},
-            false, poolConfig);
+        ctranslate2::models::ModelLoader modelLoader(argv[1]);
+        modelLoader.device = ctranslate2::Device::CPU;
+        modelLoader.device_indices = {0};
+        modelLoader.compute_type = computeType;
+        modelLoader.num_replicas_per_device = replicaCount;
+        const auto modelReplicas = modelLoader.load();
+        ctranslate2::Translator translator(modelReplicas, poolConfig);
         sentencepiece::SentencePieceProcessor sentencePiece;
         if (!sentencePiece.Load(argv[2]).ok()) {
             throw std::runtime_error("无法加载 SentencePiece 模型");
