@@ -1,6 +1,14 @@
 #include "screenshottool.h"
 #include <QGuiApplication>
 #include <QScreen>
+#include <QTimer>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 ScreenshotTool::ScreenshotTool(QWidget *parent) : QWidget(parent), isSelecting(false) {
     // 设置窗口为无边框并始终置顶
@@ -11,12 +19,23 @@ ScreenshotTool::ScreenshotTool(QWidget *parent) : QWidget(parent), isSelecting(f
 }
 
 void ScreenshotTool::mousePressEvent(QMouseEvent *event) {
-    if (event->button() == Qt::LeftButton) {
-        isSelecting = true;
-        selectionRect.setTopLeft(event->pos());
-        selectionRect.setBottomRight(event->pos());
-        update();
+    if (event->button() != Qt::LeftButton)
+        return;
+
+    if (m_windowShotMode) {
+        // 窗口截图模式：先隐藏全屏遮罩，避免 WindowFromPoint 命中遮罩自身
+        const QPoint globalPos = event->globalPosition().toPoint();
+        hide();
+        QTimer::singleShot(80, this, [this, globalPos]() {
+            captureWindowAt(globalPos);
+        });
+        return;
     }
+
+    isSelecting = true;
+    selectionRect.setTopLeft(event->pos());
+    selectionRect.setBottomRight(event->pos());
+    update();
 }
 
 void ScreenshotTool::mouseMoveEvent(QMouseEvent *event) {
@@ -56,11 +75,102 @@ void ScreenshotTool::startScreenshot() {
     backgroundPixmap = screen->grabWindow(0);
 
     isSelecting = false;
+    m_windowShotMode = false;
     selectionRect = QRect();
 
     show();
     // 设置窗口为全屏
     showFullScreen();
+}
+
+void ScreenshotTool::startWindowScreenshot() {
+    // 先抓取原始屏幕作为点击定位时的背景，再进入窗口截图模式
+    QScreen *screen = QGuiApplication::primaryScreen();
+    backgroundPixmap = screen->grabWindow(0);
+
+    isSelecting = false;
+    m_windowShotMode = true;
+    selectionRect = QRect();
+
+    show();
+    showFullScreen();
+}
+
+void ScreenshotTool::captureWindowAt(const QPoint &globalPos) {
+#ifdef Q_OS_WIN
+    // 将逻辑坐标换算为物理像素，兼容高 DPI 缩放
+    qreal dpr = 1.0;
+    if (QScreen *screen = QGuiApplication::screenAt(globalPos))
+        dpr = screen->devicePixelRatio();
+    POINT point = {qRound(globalPos.x() * dpr), qRound(globalPos.y() * dpr)};
+
+    HWND hwnd = WindowFromPoint(point);
+    if (!hwnd) {
+        close();
+        return;
+    }
+
+    // 定位到顶层窗口：点击子控件也能截取整个窗口
+    if (HWND root = GetAncestor(hwnd, GA_ROOT))
+        hwnd = root;
+
+    // 跳过本工具自身的无边框全屏窗口，避免截到自己
+    const HWND selfHwnd = reinterpret_cast<HWND>(winId());
+    if (hwnd == selfHwnd) {
+        close();
+        return;
+    }
+
+    // 获取窗口完整矩形（包含被遮挡和屏幕外的部分）
+    RECT rect;
+    if (!GetWindowRect(hwnd, &rect)) {
+        close();
+        return;
+    }
+    const int width = rect.right - rect.left;
+    const int height = rect.bottom - rect.top;
+    if (width <= 0 || height <= 0) {
+        close();
+        return;
+    }
+
+    // 用 PrintWindow 渲染窗口完整内容：PW_RENDERFULLCONTENT 可捕获被遮挡及屏幕外区域
+    HDC hdcWindow = GetWindowDC(hwnd);
+    if (!hdcWindow) {
+        close();
+        return;
+    }
+    HDC hdcMem = CreateCompatibleDC(hdcWindow);
+    HBITMAP bitmap = CreateCompatibleBitmap(hdcWindow, width, height);
+    if (!bitmap) {
+        DeleteDC(hdcMem);
+        ReleaseDC(hwnd, hdcWindow);
+        close();
+        return;
+    }
+    const HGDIOBJ oldBitmap = SelectObject(hdcMem, bitmap);
+    const BOOL rendered = PrintWindow(hwnd, hdcMem, PW_RENDERFULLCONTENT);
+    SelectObject(hdcMem, oldBitmap);
+
+    if (rendered) {
+        QImage windowImage = QImage::fromHBITMAP(bitmap);
+        if (!windowImage.isNull()) {
+            // GDI 渲染的位图通常不带有效 alpha，统一转为不透明格式
+            if (windowImage.format() != QImage::Format_RGB32)
+                windowImage = windowImage.convertToFormat(QImage::Format_RGB32);
+            screenshotImage = windowImage;
+            emit screenshotTaken(screenshotImage);
+        }
+    }
+
+    DeleteObject(bitmap);
+    DeleteDC(hdcMem);
+    ReleaseDC(hwnd, hdcWindow);
+    close();
+#else
+    Q_UNUSED(globalPos);
+    close();
+#endif
 }
 
 void ScreenshotTool::takeScreenshot() {

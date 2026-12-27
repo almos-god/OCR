@@ -16,7 +16,8 @@ public:
     explicit ScreenshotTool(QWidget *parent = nullptr);
     QImage getScreenshotImage() const; // 获取截图结果
     void takeScreenshot();
-    void startScreenshot();
+    void startScreenshot();      // 区域截图：拖拽框选
+    void startWindowScreenshot(); // 窗口截图：点击一个窗口，截取完整窗口
 signals:
     void screenshotTaken(const QImage &image); // 截图完成信号
 
@@ -30,6 +31,9 @@ protected:
     QRect selectionRect; // 选择的矩形区域
     QImage screenshotImage; // 保存的截图
     QPixmap backgroundPixmap; // 预先抓取的原始屏幕截图，避免遮罩干扰
+    bool m_windowShotMode = false; // 是否为窗口截图模式
+
+    void captureWindowAt(const QPoint &globalPos); // 按点击位置定位并截取窗口
 };
 
 #endif // SCREENSHOTTOOL_H

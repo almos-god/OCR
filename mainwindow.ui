@@ -1571,6 +1571,20 @@
            </property>
           </widget>
          </item>
+         <item>
+          <widget class="QRadioButton" name="areaShot">
+           <property name="text">
+            <string>区域</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QRadioButton" name="windowShot">
+           <property name="text">
+            <string>窗口</string>
+           </property>
+          </widget>
+         </item>
         </layout>
        </item>
        <item row="0" column="1">

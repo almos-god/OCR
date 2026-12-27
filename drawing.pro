@@ -78,7 +78,7 @@ unix {
 win32 {
     # Windows 发行包使用仓库中的 Tesseract DLL。
     INCLUDEPATH += $$PWD/bin/include
-    LIBS += -L$$PWD/bin -ltesseract55 -lDwmapi
+    LIBS += -L$$PWD/bin -ltesseract55 -lDwmapi -lgdi32 -luser32
 
     # LaMa 图像修复：链接 ONNX Runtime（Windows 发行包）
     LIBS += -L$$PWD/third_party/onnxruntime/lib -lonnxruntime

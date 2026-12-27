@@ -47,6 +47,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QFontComboBox>
+#include <QButtonGroup>
 #include <QDir>
 #include <QFileInfo>
 #include <QProcessEnvironment>
@@ -2249,27 +2250,39 @@ MainWindow::MainWindow(QWidget *parent)
     // 初始化截图工具
     screenshotTool = new ScreenshotTool();
 
+    // 延迟时间与截图方式各自独立分组，互不冲突
+    QButtonGroup *delayGroup = new QButtonGroup(this);
+    delayGroup->addButton(ui->zero);
+    delayGroup->addButton(ui->three);
+    delayGroup->addButton(ui->five);
+
+    QButtonGroup *shotModeGroup = new QButtonGroup(this);
+    shotModeGroup->addButton(ui->areaShot);
+    shotModeGroup->addButton(ui->windowShot);
+
+    // 默认：0 秒延迟 + 区域截图
+    ui->zero->setChecked(true);
+    ui->areaShot->setChecked(true);
+
     connect(ui->screenshot, &QPushButton::clicked, this, [this]() {
         int delay = 0; // 默认延迟 0 秒
-
-        // 判断哪个单选按钮被选中
-        if (ui->zero->isChecked()) {
-            delay = 0; // 0 秒延迟
-        } else if (ui->three->isChecked()) {
+        if (ui->three->isChecked()) {
             delay = 3000; // 3 秒延迟
         } else if (ui->five->isChecked()) {
             delay = 5000; // 5 秒延迟
         }
 
+        const bool windowShot = ui->windowShot->isChecked();
 
         // 设置延迟
-        QTimer::singleShot(delay, this, [this]() {
-            this->screenshotTool->startScreenshot(); // 启动截图
+        QTimer::singleShot(delay, this, [this, windowShot]() {
+            if (windowShot) {
+                this->screenshotTool->startWindowScreenshot(); // 窗口截图
+            } else {
+                this->screenshotTool->startScreenshot(); // 区域截图
+            }
         });
     });
-
-    // 将单选按钮设置为未选中状态
-    ui->zero->setChecked(true);
     connect(screenshotTool, &ScreenshotTool::screenshotTaken, this, [this]() {
         m_folderImages.clear();
         m_folderImageIndex = -1;
